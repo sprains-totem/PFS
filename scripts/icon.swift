@@ -49,11 +49,16 @@ for size in [16, 32, 128, 256, 512] {
 // Encode PNG representations directly for headless Command Line Tools builds.
 func be(_ size: Int) -> Data {
   var number = UInt32(size).bigEndian
-  return withUnsafeBytes(of:&number) {Data($0)}
+  return withUnsafeBytes(of: &number) { Data($0) }
 }
 var payload = Data()
-for (key, stem) in [("icp4","16x16"),("icp5","32x32"),("icp6","32x32@2x"),("ic07","128x128"),("ic08","256x256"),("ic09","512x512"),("ic10","512x512@2x"),("ic11","16x16@2x"),("ic12","32x32@2x"),("ic13","128x128@2x"),("ic14","256x256@2x")] {
-  let bytes=try Data(contentsOf:output.appendingPathComponent("icon_\(stem).png"))
-  payload.append(Data(key.utf8)+be(bytes.count+8)+bytes)
+for (key, stem) in [
+  ("icp4", "16x16"), ("icp5", "32x32"), ("icp6", "32x32@2x"), ("ic07", "128x128"),
+  ("ic08", "256x256"), ("ic09", "512x512"), ("ic10", "512x512@2x"), ("ic11", "16x16@2x"),
+  ("ic12", "32x32@2x"), ("ic13", "128x128@2x"), ("ic14", "256x256@2x"),
+] {
+  let bytes = try Data(contentsOf: output.appendingPathComponent("icon_\(stem).png"))
+  payload.append(Data(key.utf8) + be(bytes.count + 8) + bytes)
 }
-try (Data("icns".utf8)+be(payload.count+8)+payload).write(to:URL(fileURLWithPath:CommandLine.arguments[2]))
+try (Data("icns".utf8) + be(payload.count + 8) + payload).write(
+  to: URL(fileURLWithPath: CommandLine.arguments[2]))

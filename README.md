@@ -43,3 +43,21 @@ cargo run --release -p pfs-core --example benchmark -- 10000
 ```
 
 本仓库按 MIT 许可证发布。当前为早期实现，建议先用测试资料试用。
+
+## 加密恢复点
+
+右键单个在线来源，选择「新建加密恢复库」，分别指定一个空目录和一个独立的恢复密钥文件。后续用「保存恢复点」追加。右上角菜单的「浏览恢复点与还原」可完整校验和另存。请事先重新扫描并检查跳过数与错误。每个恢复点只覆盖该来源最近一次完整扫描收录且捕获时仍可核实的普通文件，不含隐藏项、空目录、扩展属性、ACL、资源叉或其他来源。每份文件单独核实，不保证跨文件同一时刻的状态。备份密钥需单独保管，遗失不能找回。切勿将唯一副本交给此预览版管理。
+
+```sh
+cargo build --release --locked -p pfs-restore
+target/release/pfs sources
+target/release/pfs vault-init /path/to/empty-vault /separate/location/recovery.pfskey
+target/release/pfs capture SOURCE_UUID /path/to/empty-vault /separate/location/recovery.pfskey
+target/release/pfs-restore --vault /path/to/empty-vault --key /separate/location/recovery.pfskey list
+target/release/pfs-restore --vault /path/to/empty-vault --key /separate/location/recovery.pfskey verify POINT_UUID
+target/release/pfs-restore --vault /path/to/empty-vault --key /separate/location/recovery.pfskey export POINT_UUID /path/to/empty-output
+```
+
+恢复工具单独构建时无需 SQLite、桌面组件、Worker 或原目录册。指定 `--expand-links` 为每个路径创建独立副本，所需空间更多。导出成功产生明文 `files/` 和 `pfs-catalog.json`，请妥善保护。恢复时将逐一验证所有引用的对象，有损坏或缺件则非零退出。目录写入中断时请保留现场，另选空目录重试。
+
+详见 [格式与运行边界](docs/format.md)、[性能原始数据](docs/performance.jsonl)。

@@ -1,6 +1,12 @@
 import SwiftUI
 
-let accent = Color(red: 0.04, green: 0.48, blue: 0.43)
+let accent = Color(
+  nsColor: NSColor(name: nil) { appearance in
+    if appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua {
+      return NSColor(srgbRed: 0.24, green: 0.82, blue: 0.72, alpha: 1)
+    }
+    return NSColor(srgbRed: 0.03, green: 0.44, blue: 0.40, alpha: 1)
+  })
 let dimensions = ["kind": "类型", "year": "年份", "month": "月份", "place": "地点", "ext": "扩展名"]
 struct Sidebar: View {
   @EnvironmentObject var space: Space
@@ -60,6 +66,10 @@ struct Sidebar: View {
             .help(src.path + " · " + src.label)
             .contextMenu {
               Text(src.label)
+              if src.status == "online" {
+                Button("新建加密恢复库…") { space.capture(src, new: true) }
+                Button("保存恢复点…") { space.capture(src, new: false) }
+              }
               Button("停止索引") { space.disable(src) }
             }
           }
@@ -147,9 +157,17 @@ struct Library: View {
             ).foregroundStyle(.secondary)
           }
           Spacer()
-          TextField("搜索名称、地点或备注", text: $space.text).textFieldStyle(.roundedBorder).frame(
+          TextField(
+            "搜索名称、地点或备注",
+            text: Binding(
+              get: { space.text },
+              set: {
+                space.text = $0
+                space.search()
+              })
+          ).textFieldStyle(.roundedBorder).frame(
             minWidth: 130, idealWidth: 225, maxWidth: 255
-          ).onChange(of: space.text) { _ in space.search() }
+          )
           Button {
             space.grid.toggle()
           } label: {
@@ -160,6 +178,7 @@ struct Library: View {
             Button("重新扫描") { space.run(["scan"], "正在扫描") }.keyboardShortcut("r")
             Button("提取照片拍摄日期") { space.run(["enrich"], "正在读取 EXIF") }
             Divider()
+            Button("浏览恢复点与还原…") { space.history() }
             Button("查看来源查重报告") { space.report() }
             Button("保存当前筛选…") { space.sheet = "save" }
             Menu("生成本地分类目录") {
@@ -210,17 +229,24 @@ struct Library: View {
             if space.busy == "正在扫描" { Button("中断") { space.cancel() } }
           }
         }.font(.caption).padding(.horizontal, 20).frame(height: 36)
-      }.frame(minWidth: 515, maxWidth: .infinity, maxHeight: .infinity)
+      }.frame(minWidth: 515, maxWidth: .infinity, maxHeight: .infinity).background(
+        Color(nsColor: .textBackgroundColor))
       if let item = space.item {
         Divider()
         Inspector(asset: item).id(item.id).frame(width: 270)
       }
-    }.frame(minWidth: 1000, minHeight: 600)
+    }.frame(minWidth: 1000, minHeight: 600).background(Color(nsColor: .windowBackgroundColor))
       .tint(accent)
       .sheet(
         isPresented: Binding(get: { space.sheet != nil }, set: { if !$0 { space.sheet = nil } })
       ) {
-        if space.sheet == "report" { ReportView() } else { SaveView() }
+        if space.sheet == "history" {
+          HistoryView()
+        } else if space.sheet == "report" {
+          ReportView()
+        } else {
+          SaveView()
+        }
       }
       .alert(item: $space.confirmation) { c in
         Alert(
@@ -275,9 +301,7 @@ struct AssetList: View {
           Group {
             if space.grid {
               VStack(spacing: 8) {
-                Image(systemName: a.symbol).font(.system(size: 40, weight: .light)).foregroundStyle(
-                  a.color
-                ).frame(height: 64)
+                AssetPreview(asset: a, height: 108)
                 Text(a.name).lineLimit(1).truncationMode(.middle)
                 Text(bytes(a.size)).font(.caption).foregroundStyle(.secondary)
               }.frame(maxWidth: .infinity).padding(.vertical, 12)

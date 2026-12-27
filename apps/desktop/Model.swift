@@ -64,6 +64,12 @@ struct Failure: LocalizedError {
       "ROOT_CHANGED": "目录身份已改变，未自动接管同名路径。",
       "CURSOR_EXPIRED": "目录册已变化，请刷新后重新浏览。",
       "UNKNOWN_BUCKET": "目标已有同名目录，未进行合并。",
+      "KEY_IN_SOURCE": "请把密钥保存在来源之外。",
+      "KEY_MUST_BE_SEPARATE": "请将密钥与恢复库分开保存。",
+      "WRONG_RECOVERY_KEY": "密钥与恢复库不匹配。",
+      "UNSAFE_KEY_FILE": "请核对密钥文件格式和仅本人可读写的权限。",
+      "MANIFEST_AUTH_FAILED": "清单未通过认证，恢复库可能受损。",
+      "EMPTY_DESTINATION_REQUIRED": "请另选一个空目录，不能与恢复库重叠。",
       "ARCHIVE_OVERLAP": "已生成的分类目录不能作为新的扫描来源。",
     ]
     return messages[reason] ?? reason
@@ -85,16 +91,19 @@ final class Engine: @unchecked Sendable {
     if let p = process, p.isRunning { p.interrupt() }
   }
   func call(
-    _ args: [String], _ body: JSON? = nil, completion: @escaping (Result<Any, Error>) -> Void
+    _ args: [String], _ body: JSON? = nil, restore: Bool = false,
+    completion: @escaping (Result<Any, Error>) -> Void
   ) {
     queue.async {
       let result = Result<Any, Error> {
         let task = Process()
-        guard let tool = Bundle.main.url(forAuxiliaryExecutable: "pfs-engine") else {
+        guard
+          let tool = Bundle.main.url(forAuxiliaryExecutable: restore ? "pfs-restore" : "pfs-engine")
+        else {
           throw Failure(reason: "找不到内置 PFS 核心")
         }
         task.executableURL = tool
-        task.arguments = (self.home.map { ["--home", $0] } ?? []) + args
+        task.arguments = restore ? args : (self.home.map { ["--home", $0] } ?? []) + args
         let output = Pipe()
         let stdIn = Pipe()
         task.standardOutput = output
@@ -116,6 +125,10 @@ final class Engine: @unchecked Sendable {
         task.waitUntilExit()
         if task.terminationReason == .uncaughtSignal { throw Failure(reason: "操作已中断，重新扫描可继续核对。") }
         let object = try JSONSerialization.jsonObject(with: raw)
+        if task.terminationStatus == 2 && restore {
+          let failures = (object as? JSON)?["errors"] as? [JSON] ?? []
+          throw Failure(reason: "恢复库不完整，发现 " + String(failures.count) + " 个缺失或损坏的对象。")
+        }
         if task.terminationStatus != 0 {
           throw Failure(reason: (object as? JSON)?["error"] as? String ?? "任务失败")
         }
@@ -127,7 +140,11 @@ final class Engine: @unchecked Sendable {
 }
 
 @MainActor final class Space: ObservableObject {
-  private let engine: Engine
+  let engine: Engine
+  @Published var points: [JSON] = []
+  @Published var historyStatus = ""
+  var recoveryArguments: [String] = []
+
   @Published var sources: [Source] = []
   @Published var assets: [Asset] = []
   @Published var sets: [Saved] = []
@@ -248,6 +265,8 @@ final class Engine: @unchecked Sendable {
         if let entries = scan["entries"] as? Int {
           self.status =
             "枚举 \(entries) 个入口 · 完整读取 \(scan["reads"] ?? 0) 次 · 跳过 \(scan["skipped"] ?? 0) · 错误 \(scan["errors"] ?? 0) · 离线 \(scan["offline"] ?? 0)"
+        } else if reply["verified"] as? Bool == true {
+          self.status = "已创建恢复点并完整核验 " + String(reply["assets"] as? Int ?? 0) + " 个文件"
         } else {
           self.status = "操作已完成"
         }

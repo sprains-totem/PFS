@@ -23,11 +23,7 @@ struct Inspector: View {
             Image(systemName: "xmark")
           }.buttonStyle(.plain)
         }
-        Image(systemName: asset.symbol).font(.system(size: 48, weight: .light)).foregroundStyle(
-          asset.color
-        )
-        .frame(maxWidth: .infinity).frame(height: 100).background(
-          asset.color.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        AssetPreview(asset: asset, height: 135)
         Text(asset.name).font(.title3.bold()).textSelection(.enabled)
         Text("\(asset.kind) · \(bytes(asset.size)) · \(asset.online ? "在线":"离线索引")").font(.callout)
           .foregroundStyle(.secondary)

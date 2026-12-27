@@ -215,6 +215,10 @@ impl Catalog {
                 out.errors += 1;
                 continue;
             }
+            if dir.join("vault.meta.json").try_exists().unwrap_or(true) {
+                out.skipped += 1;
+                continue;
+            }
             let list = match fs::read_dir(&dir) {
                 Ok(v) => v,
                 Err(e) => {
@@ -234,7 +238,10 @@ impl Catalog {
                     out.skipped += 1;
                     continue;
                 };
-                if name.starts_with('.') || name.eq_ignore_ascii_case("PAT.txt") {
+                if name.starts_with('.')
+                    || name.eq_ignore_ascii_case("PAT.txt")
+                    || name.ends_with(".pfskey")
+                {
                     out.skipped += 1;
                     continue;
                 }
@@ -428,7 +435,10 @@ impl Catalog {
         Ok(())
     }
     pub fn original(&self, asset: &str) -> Result<PathBuf> {
-        let (s,p)=self.db.query_row("SELECT identity,size,stamp,links,modified,path FROM files f JOIN live e ON e.asset=f.id WHERE f.id=? AND e.status='online' ORDER BY role DESC,path LIMIT 1",[asset],|r|Ok((row_stamp(r,0)?,PathBuf::from(r.get::<_,String>(5)?)))).context("SOURCE_OFFLINE")?;
+        self.original_in(asset, None)
+    }
+    pub fn original_in(&self, asset: &str, root: Option<&str>) -> Result<PathBuf> {
+        let (s,p)=self.db.query_row("SELECT identity,size,stamp,links,modified,path FROM files f JOIN live e ON e.asset=f.id WHERE f.id=?1 AND e.status='online' AND (?2 IS NULL OR e.root=?2) ORDER BY role DESC,path LIMIT 1",params![asset,root],|r|Ok((row_stamp(r,0)?,PathBuf::from(r.get::<_,String>(5)?)))).context("SOURCE_OFFLINE")?;
         s.open(&p)?;
         Ok(p)
     }

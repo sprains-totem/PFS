@@ -368,7 +368,7 @@ impl Catalog {
         )
     }
     pub fn collections(&self) -> Result<Vec<Value>> {
-        Ok(self.db.prepare("SELECT id,name,rule FROM sets ORDER BY name")?.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?)))?.map(|row|{let (id,name,rule)=row?;Ok(json!({"id":id,"name":name,"rule":rule.map(|s|serde_json::from_str::<Value>(&s)).transpose()?}))}).collect::<Result<Vec<_>>>()?)
+        self.db.prepare("SELECT id,name,rule FROM sets ORDER BY name")?.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?)))?.map(|row|{let (id,name,rule)=row?;Ok(json!({"id":id,"name":name,"rule":rule.map(|s|serde_json::from_str::<Value>(&s)).transpose()?}))}).collect::<Result<Vec<_>>>()
     }
     pub fn duplicates(&self, root: Option<&str>) -> Result<Report> {
         let mut report = Report::default();

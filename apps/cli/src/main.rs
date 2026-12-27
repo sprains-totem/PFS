@@ -16,6 +16,17 @@ struct Args {
 #[derive(Subcommand)]
 enum Command {
     Describe,
+    /// 在空目录初始化独立的加密恢复库。密钥文件必须在来源与恢复库之外
+    VaultInit {
+        vault: PathBuf,
+        key: PathBuf,
+    },
+    /// 保存指定来源上一次扫描的文件并从目标完整回读校验
+    Capture {
+        root: String,
+        vault: PathBuf,
+        key: PathBuf,
+    },
     /// 添加只读来源并扫描。备份位置永远优先保护
     Add {
         path: PathBuf,
@@ -74,12 +85,22 @@ fn run() -> Result<Value> {
     };
     if matches!(args.command, Command::Describe) {
         return Ok(
-            json!({"sdk_api":1,"schema":1,"catalog":1,"features":["local","facets","sha256","collections","archive"],"delete":false}),
+            json!({"sdk_api":1,"schema":1,"catalog":1,"features":["local","facets","sha256","collections","archive","vault"],"delete":false}),
         );
     }
     let c = Catalog::open(&home)?;
     let scan = || c.scan(|_| Ok(()));
     Ok(match args.command {
+        Command::VaultInit { vault, key } => {
+            c.guard_output(&vault.canonicalize()?)?;
+            c.guard_key(&key)?;
+            pfs_core::vault::Vault::init(&vault, &key)?;
+            json!({"ok":true,"format":1})
+        }
+        Command::Capture { root, vault, key } => {
+            c.guard_key(&key)?;
+            c.capture(&root, &pfs_core::vault::Vault::open(&vault, &key)?)?
+        }
         Command::Add { path, backup } => {
             let root = c.attach(&path, backup)?;
             json!({"root":root,"scan":scan()?})
@@ -115,7 +136,7 @@ fn run() -> Result<Value> {
                     json!({"page":c.query(&filter,r["cursor"].as_str(),100)?,"summary":c.facets(&filter)?,"roots":c.sources()?,"sets":c.collections()?})
                 }
                 "details" => c.details(asset, filter.root.as_deref())?,
-                "original" => json!({"path":c.original(asset)?}),
+                "original" => json!({"path":c.original_in(asset,filter.root.as_deref())?}),
                 "preview" => c.preview(&r["intent"])?,
                 "commit" => c.commit(r["plan"].as_str().context("UNKNOWN_PLAN")?)?,
                 "duplicates" => json!(c.duplicates(filter.root.as_deref())?),
