@@ -1,0 +1,303 @@
+import AppKit
+import SwiftUI
+
+typealias JSON = [String: Any]
+
+struct Asset: Decodable, Identifiable, Hashable {
+  var id, name, path, kind, date, ext, date_source: String
+  var size, known, links, rev: Int
+  var place, note: String?
+  var online, pinned, protected, verified: Bool
+  var symbol: String {
+    switch kind {
+    case "图片": return "photo"
+    case "视频": return "film"
+    case "音频": return "waveform"
+    case "压缩包": return "archivebox"
+    case "文档": return "doc.text"
+    default: return "doc"
+    }
+  }
+  var color: Color {
+    switch kind {
+    case "图片": return .teal
+    case "视频": return .purple
+    case "音频": return .orange
+    case "压缩包": return .brown
+    case "文档": return .blue
+    default: return .secondary
+    }
+  }
+}
+struct Source: Decodable, Identifiable {
+  var id, path, role, status: String
+  var name: String { URL(fileURLWithPath: path).lastPathComponent }
+  var label: String {
+    [
+      "online": "在线", "offline": "离线", "incomplete": "扫描不完整", "disabled": "已停用", "denied": "需要权限",
+      "pending": "待扫描",
+    ][status] ?? status
+  }
+}
+struct Saved: Identifiable {
+  var id, name: String
+  var rule: JSON?
+}
+struct Confirmation: Identifiable {
+  let id = UUID()
+  var title, body, button: String
+  var accept: () -> Void
+}
+struct Failure: LocalizedError {
+  var reason: String
+  var errorDescription: String? {
+    let messages = [
+      "SPACE_BUSY": "目录册正由另一进程使用。请稍后重试。",
+      "SOURCE_OVERLAP": "请选择独立的目录，来源、分类目录和应用数据不能互相嵌套。",
+      "NOT_EMPTY": "首次创建分类目录时，请选择一个空文件夹。",
+      "STALE_PLAN": "来源或目录册已经变化，请重新扫描并预览。",
+      "SOURCE_OFFLINE": "来源离线，请重新连接后扫描。",
+      "PERMISSION_REQUIRED": "当前范围无法访问文件，请重新授权。",
+      "NEEDS_REVIEW": "有未完成的归档操作，请先核对已有入口。",
+      "BUCKET_CHANGED": "分类目录已被移动或替换，已暂停写入。",
+      "RULE_UNAVAILABLE": "规则所需的属性、集合或来源暂时不可用。",
+      "ROOT_CHANGED": "目录身份已改变，未自动接管同名路径。",
+      "CURSOR_EXPIRED": "目录册已变化，请刷新后重新浏览。",
+      "UNKNOWN_BUCKET": "目标已有同名目录，未进行合并。",
+      "ARCHIVE_OVERLAP": "已生成的分类目录不能作为新的扫描来源。",
+    ]
+    return messages[reason] ?? reason
+  }
+}
+func bytes(_ size: Int) -> String {
+  ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+}
+
+final class Engine: @unchecked Sendable {
+  private let queue = DispatchQueue(label: "pfs.commands", qos: .userInitiated)
+  private let lock = NSLock()
+  private var process: Process?
+  private let home: String?
+  init(home: String? = nil) { self.home = home }
+  func cancel() {
+    lock.lock()
+    defer { lock.unlock() }
+    if let p = process, p.isRunning { p.interrupt() }
+  }
+  func call(
+    _ args: [String], _ body: JSON? = nil, completion: @escaping (Result<Any, Error>) -> Void
+  ) {
+    queue.async {
+      let result = Result<Any, Error> {
+        let task = Process()
+        guard let tool = Bundle.main.url(forAuxiliaryExecutable: "pfs-engine") else {
+          throw Failure(reason: "找不到内置 PFS 核心")
+        }
+        task.executableURL = tool
+        task.arguments = (self.home.map { ["--home", $0] } ?? []) + args
+        let output = Pipe()
+        let stdIn = Pipe()
+        task.standardOutput = output
+        task.standardError = output
+        task.standardInput = stdIn
+        let data = try body.map { try JSONSerialization.data(withJSONObject: $0) }
+        try task.run()
+        self.lock.lock()
+        self.process = task
+        self.lock.unlock()
+        defer {
+          self.lock.lock()
+          self.process = nil
+          self.lock.unlock()
+        }
+        if let data { try stdIn.fileHandleForWriting.write(contentsOf: data) }
+        try stdIn.fileHandleForWriting.close()
+        let raw = output.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        if task.terminationReason == .uncaughtSignal { throw Failure(reason: "操作已中断，重新扫描可继续核对。") }
+        let object = try JSONSerialization.jsonObject(with: raw)
+        if task.terminationStatus != 0 {
+          throw Failure(reason: (object as? JSON)?["error"] as? String ?? "任务失败")
+        }
+        return object
+      }
+      DispatchQueue.main.async { completion(result) }
+    }
+  }
+}
+
+@MainActor final class Space: ObservableObject {
+  private let engine: Engine
+  @Published var sources: [Source] = []
+  @Published var assets: [Asset] = []
+  @Published var sets: [Saved] = []
+  @Published var summary: JSON = [:]
+  @Published var details: JSON = [:]
+  @Published var filter: JSON = [:]
+  @Published var text = ""
+  @Published var selected: String?
+  @Published var cursor: String?
+  @Published var title = "全部文件"
+  @Published var navigation = "all"
+  @Published var busy = ""
+  @Published var status = ""
+  @Published var error: String?
+  @Published var confirmation: Confirmation?
+  @Published var duplicates: JSON?
+  @Published var sheet: String?
+  @Published var grid = false
+  private var requestID = 0
+  private var searchWork: Task<Void, Never>?
+  var item: Asset? { assets.first { $0.id == selected } }
+  var count: Int { summary["total"] as? Int ?? 0 }
+  var facets: [String: [String: Int]] { summary["facets"] as? [String: [String: Int]] ?? [:] }
+  var criteria: JSON {
+    var result = filter
+    if !text.isEmpty { result["text"] = text }
+    return result
+  }
+  init(home: String? = nil) { engine = Engine(home: home) }
+  func load(more: Bool = false) {
+    requestID += 1
+    let generation = requestID
+    var request: JSON = ["action": "list", "filter": criteria]
+    if more, let cursor { request["cursor"] = cursor }
+    engine.call(["request"], request) { [weak self] result in
+      guard let self, generation == self.requestID else { return }
+      do {
+        guard let data = try result.get() as? JSON, let page = data["page"] as? JSON else {
+          throw Failure(reason: "数据格式不兼容")
+        }
+        let decode = JSONDecoder()
+        let list = try decode.decode(
+          [Asset].self, from: JSONSerialization.data(withJSONObject: page["items"] ?? []))
+        self.sources = try decode.decode(
+          [Source].self, from: JSONSerialization.data(withJSONObject: data["roots"] ?? []))
+        self.sets = (data["sets"] as? [JSON] ?? []).compactMap { v in
+          guard let name = v["name"] as? String, let id = v["id"] as? String else { return nil }
+          return Saved(id: id, name: name, rule: v["rule"] as? JSON)
+        }
+        self.summary = data["summary"] as? JSON ?? [:]
+        self.cursor = page["cursor"] as? String
+        self.assets = more ? self.assets + list : list
+        if self.item == nil { self.selected = nil } else { self.inspect() }
+      } catch { self.error = error.localizedDescription }
+    }
+  }
+  func search() {
+    searchWork?.cancel()
+    searchWork = Task {
+      try? await Task.sleep(nanoseconds: 240_000_000)
+      if !Task.isCancelled { load() }
+    }
+  }
+  func navigate(_ name: String, _ key: String, _ next: JSON = [:]) {
+    title = name
+    navigation = key
+    filter = next
+    text = filter.removeValue(forKey: "text") as? String ?? ""
+    selected = nil
+    load()
+  }
+  func inspect() {
+    details = [:]
+    guard let selected else { return }
+    engine.call(["request"], ["action": "details", "asset": selected, "filter": criteria]) {
+      result in
+      guard self.selected == selected else { return }
+      do { self.details = try result.get() as? JSON ?? [:] } catch {
+        self.error = error.localizedDescription
+      }
+    }
+  }
+  func open(_ asset: Asset, reveal: Bool = false) {
+    engine.call(["request"], ["action": "original", "asset": asset.id, "filter": self.criteria]) {
+      result in
+      do {
+        guard let path = (try result.get() as? JSON)?["path"] as? String else { return }
+        let url = URL(fileURLWithPath: path)
+        if reveal {
+          NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+          NSWorkspace.shared.open(url)
+        }
+      } catch { self.error = error.localizedDescription }
+    }
+  }
+  func directory(_ title: String, create: Bool = false) -> String? {
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = false
+    panel.canChooseDirectories = true
+    panel.canCreateDirectories = create
+    panel.prompt = title
+    return panel.runModal() == .OK ? panel.url?.path : nil
+  }
+  func add(backup: Bool) {
+    guard let path = directory(backup ? "保护并索引" : "只读索引") else { return }
+    run(["add", path] + (backup ? ["--backup"] : []), "正在扫描")
+  }
+  func run(_ args: [String], _ label: String, body: JSON? = nil, after: (() -> Void)? = nil) {
+    guard busy.isEmpty else { return }
+    busy = label
+    status = ""
+    engine.call(args, body) { result in
+      self.busy = ""
+      do {
+        let reply = try result.get() as? JSON ?? [:]
+        let scan = reply["scan"] as? JSON ?? reply
+        if let entries = scan["entries"] as? Int {
+          self.status =
+            "枚举 \(entries) 个入口 · 完整读取 \(scan["reads"] ?? 0) 次 · 跳过 \(scan["skipped"] ?? 0) · 错误 \(scan["errors"] ?? 0) · 离线 \(scan["offline"] ?? 0)"
+        } else {
+          self.status = "操作已完成"
+        }
+        after?()
+      } catch { self.error = error.localizedDescription }
+      self.load()
+    }
+  }
+  func cancel() { engine.cancel() }
+  func disable(_ source: Source) {
+    confirmation = Confirmation(
+      title: "停止索引“\(source.name)”？", body: "该来源的路径和结果将从当前视图移除。原件和已有分类目录会保留。", button: "停止索引"
+    ) {
+      self.run(["disable", source.id], "正在停用") { self.navigate("全部文件", "all") }
+    }
+  }
+  func preview(_ intent: JSON, confirm: Bool = false) {
+    engine.call(["request"], ["action": "preview", "intent": intent]) { result in
+      do {
+        guard let data = try result.get() as? JSON, let plan = data["plan"] as? String,
+          let effects = data["effects"] as? JSON
+        else { return }
+        let commit = { self.run(["request"], "正在应用", body: ["action": "commit", "plan": plan]) }
+        if intent["op"] as? String == "archive" {
+          let sample = (effects["sample"] as? [String] ?? []).joined(separator: "\n")
+          self.confirmation = Confirmation(
+            title: "创建 \(effects["count"] ?? 0) 个硬链接？",
+            body:
+              "跳过 \(effects["skipped"] ?? 0) 项。分类入口和原文件共享字节，在任一处直接编辑都会改变其他入口。硬链接不能用作备份。\n\n\(sample)",
+            button: "创建入口", accept: commit)
+        } else if confirm {
+          self.confirmation = Confirmation(
+            title: "确认保存当前筛选？", body: "当前命中 \(effects["count"] ?? 0) 个文件。此操作只保存整理关系。", button: "保存",
+            accept: commit)
+        } else {
+          commit()
+        }
+      } catch { self.error = error.localizedDescription }
+    }
+  }
+  func report() {
+    busy = "正在核对重复文件"
+    var scope: JSON = [:]
+    if let root = filter["root"] { scope["root"] = root }
+    engine.call(["request"], ["action": "duplicates", "filter": scope]) { result in
+      self.busy = ""
+      do {
+        self.duplicates = try result.get() as? JSON
+        self.sheet = "report"
+      } catch { self.error = error.localizedDescription }
+    }
+  }
+}

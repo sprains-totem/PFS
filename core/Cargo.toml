@@ -1,0 +1,35 @@
+[package]
+name = "pfs-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[features]
+default = ["catalog","vault"]
+catalog = ["dep:rusqlite", "dep:fs2", "dep:chrono", "dep:kamadak-exif"]
+vault = ["dep:crypto_secretbox","dep:chacha20poly1305","dep:hkdf","dep:hmac","dep:scrypt","dep:zeroize"]
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+hex = "0.4"
+uuid = { version = "1", features = ["v4", "serde"] }
+libc = "0.2"
+tempfile = "3"
+unicode-normalization = "0.1"
+rusqlite = { version = "0.32", features = ["bundled"], optional = true }
+fs2 = { version = "0.4", optional = true }
+chrono = { version = "0.4", optional = true }
+kamadak-exif = { version = "0.6", optional = true }
+crypto_secretbox = { version = "0.1", optional = true }
+chacha20poly1305 = { version = "0.10", optional = true }
+hkdf = { version = "0.12", optional = true }
+hmac = { version = "0.12", optional = true }
+scrypt = { version = "0.11", optional = true }
+zeroize = { version = "1", optional = true }
+
+[[example]]
+name = "benchmark"
+required-features = ["catalog"]

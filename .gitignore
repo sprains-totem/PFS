@@ -1,0 +1,12 @@
+/PAT.txt
+/.local-dev/
+/target/
+/dist/
+.DS_Store
+*.sqlite*
+*.db
+*.key
+.env*
+.gradle/
+build/
+local.properties

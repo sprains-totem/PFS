@@ -1,0 +1,11 @@
+[package]
+name = "pfs-restore"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+pfs-core = { workspace = true, features = ["vault"] }
+anyhow.workspace = true
+serde_json.workspace = true
+clap.workspace = true
