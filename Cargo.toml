@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "apps/cli", "apps/recovery-cli", "apps/worker"]
+members = ["core", "storage", "apps/cli", "apps/recovery-cli", "apps/worker"]
 
 [workspace.dependencies]
 pfs-core = { path = "core", default-features = false }

@@ -61,3 +61,5 @@ target/release/pfs-restore --vault /path/to/empty-vault --key /separate/location
 恢复工具单独构建时无需 SQLite、桌面组件、Worker 或原目录册。指定 `--expand-links` 为每个路径创建独立副本，所需空间更多。导出成功产生明文 `files/` 和 `pfs-catalog.json`，请妥善保护。恢复时将逐一验证所有引用的对象，有损坏或缺件则非零退出。目录写入中断时请保留现场，另选空目录重试。
 
 详见 [格式与运行边界](docs/format.md)、[性能原始数据](docs/performance.jsonl)。
+
+可用 `pfs-storage` 将已捕获的加密恢复点发布到通过能力探测的本地目录、S3 兼容桶或 WebDAV，再凭可信恢复点 ID 取回。见[存储配置、恢复演练与限制](docs/storage.md)。

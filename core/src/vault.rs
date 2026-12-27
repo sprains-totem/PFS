@@ -90,6 +90,9 @@ pub struct Vault {
     id_key: Zeroizing<[u8; 32]>,
 }
 impl Vault {
+    pub fn vault_id(&self) -> &str {
+        &self.id
+    }
     pub fn init(root: &Path, key: &Path) -> Result<Self> {
         let root = root.canonicalize()?;
         ensure!(
@@ -256,14 +259,13 @@ impl Vault {
         self.verify_object(&obj, &mut std::io::sink())?;
         Ok(obj)
     }
-    fn open_object(&self, obj: &Object) -> Result<(File, [u8; 32])> {
-        let path = self.object_path(&obj.generation)?;
-        let stamp = Stamp::at(&path)?;
+    fn open_object_at(obj: &Object, path: &Path) -> Result<(File, [u8; 32])> {
+        let stamp = Stamp::at(path)?;
         ensure!(
             stamp.size == obj.cipher_size && stamp.size == cipher_size(obj.size)?,
             "INVALID_LENGTH"
         );
-        let mut file = stamp.open(&path)?;
+        let mut file = stamp.open(path)?;
         let mut h = [0; 32];
         file.read_exact(&mut h)?;
         ensure!(&h[..8] == MAGIC && h[8..] == obj.nonce, "INVALID_HEADER");
@@ -276,7 +278,7 @@ impl Vault {
     }
     pub fn read_at(&self, obj: &Object, offset: u64, len: usize) -> Result<Vec<u8>> {
         ensure!(len <= 16 * 1024 * 1024, "REQUEST_TOO_LARGE");
-        let (mut f, _) = self.open_object(obj)?;
+        let (mut f, _) = Self::open_object_at(obj, &self.object_path(&obj.generation)?)?;
         if offset >= obj.size || len == 0 {
             return Ok(Vec::new());
         }
@@ -296,7 +298,13 @@ impl Vault {
         Ok(result)
     }
     fn verify_object(&self, obj: &Object, out: &mut impl Write) -> Result<()> {
-        let (mut file, h) = self.open_object(obj)?;
+        self.verify_object_at(obj, &self.object_path(&obj.generation)?, out)
+    }
+    pub fn verify_cipher_file(&self, obj: &Object, path: &Path) -> Result<()> {
+        self.verify_object_at(obj, path, &mut std::io::sink())
+    }
+    fn verify_object_at(&self, obj: &Object, path: &Path, out: &mut impl Write) -> Result<()> {
+        let (mut file, h) = Self::open_object_at(obj, path)?;
         let mut plain = Sha256::new();
         let mut cipher = Sha256::new();
         cipher.update(h);
@@ -319,14 +327,19 @@ impl Vault {
         Ok(())
     }
     pub fn inspect(&self, point: &str) -> Result<Point> {
-        let path = self.point_path(point)?;
-        let m = Stamp::at(&path)?;
+        self.inspect_cipher_manifest(point, &self.point_path(point)?)
+    }
+    pub fn inspect_cipher_manifest(&self, point: &str, path: &Path) -> Result<Point> {
+        uuid(point)?;
+        let m = Stamp::at(path)?;
         ensure!(
             (40..=512 * 1024 * 1024).contains(&m.size),
             "INVALID_MANIFEST"
         );
         let mut bytes = Vec::new();
-        m.open(&path)?.take(m.size).read_to_end(&mut bytes)?;
+        let mut file = m.open(path)?;
+        (&mut file).take(m.size).read_to_end(&mut bytes)?;
+        m.check(path, &file)?;
         ensure!(bytes.len() == m.size as usize, "INVALID_MANIFEST");
         let data = self
             .metadata
@@ -362,8 +375,13 @@ impl Vault {
             }
         }
         for (k, obj) in &p.objects {
+            uuid(&obj.generation)?;
             ensure!(
-                k == &obj.blob_id && self.blob(&hex::decode(&obj.sha256)?) == *k,
+                k == &obj.blob_id
+                    && obj.sha256.len() == 64
+                    && obj.cipher_sha256.len() == 64
+                    && obj.cipher_size == cipher_size(obj.size)?
+                    && self.blob(&hex::decode(&obj.sha256)?) == *k,
                 "INVALID_MAPPING"
             );
         }
@@ -380,6 +398,9 @@ impl Vault {
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .context("INVALID_MANIFEST")?;
+            if point.starts_with("probe-") {
+                continue;
+            }
             let p = self.inspect(point)?;
             list.push(json!({"id":point,"parent":p.parent,"finished":p.finished,"assets":p.entries.len(),"objects":p.objects.len()}));
         }

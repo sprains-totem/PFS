@@ -1,0 +1,15 @@
+[package]
+name = "pfs-storage"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+serde = { version = "1", features = ["derive"] }
+pfs-core = { workspace = true, features = ["vault"] }
+tempfile = "3"
+roxmltree = "0.20"
+url = "2.5"
