@@ -12,10 +12,12 @@ use std::{
 mod http;
 mod multipart;
 mod replicate;
+mod role;
 mod sync_package;
 mod transfer;
 use http::Remote;
 pub use pfs_core::vault::ReplicaPlan;
+pub use role::{RecoveryPin, Trial, role_status};
 pub const S3_MULTIPART_MIN_BYTES: u64 = multipart::THRESHOLD;
 
 pub const API: u32 = 1;

@@ -14,7 +14,7 @@ use pfs_core::{
 use std::{collections::BTreeMap, fs::OpenOptions, os::unix::fs::OpenOptionsExt};
 
 pub(super) use pfs_core::vault::REPLICA_INTENT as INTENT;
-trait StoragePlan {
+pub(super) trait StoragePlan {
     fn summary(&self) -> Result<Value>;
     fn check_stores(&self, from: &dyn Store, to: &dyn Store) -> Result<()>;
     fn check_destination(&self, to: &dyn Store) -> Result<()>;
@@ -50,7 +50,7 @@ impl StoragePlan for ReplicaPlan {
     }
 }
 
-fn check_distinct(a: &dyn Store, b: &dyn Store) -> Result<()> {
+pub(super) fn check_distinct(a: &dyn Store, b: &dyn Store) -> Result<()> {
     ensure!(
         a.binding().instance != b.binding().instance && !a.location().overlaps(&b.location()),
         "REPLICA_SCOPE_OVERLAP"
@@ -58,7 +58,7 @@ fn check_distinct(a: &dyn Store, b: &dyn Store) -> Result<()> {
     Ok(())
 }
 
-fn separate(path: &Path, stores: &[&dyn Store]) -> Result<()> {
+pub(super) fn separate(path: &Path, stores: &[&dyn Store]) -> Result<()> {
     ensure!(
         stores.iter().all(|s| !s.location().contains_path(path)),
         "REPLICA_LOCAL_PATH_OVERLAP"
@@ -66,7 +66,7 @@ fn separate(path: &Path, stores: &[&dyn Store]) -> Result<()> {
     Ok(())
 }
 
-fn recovery_key(key: &Path) -> Result<PathBuf> {
+pub(super) fn recovery_key(key: &Path) -> Result<PathBuf> {
     ensure!(fs::symlink_metadata(key)?.is_file(), "UNSAFE_KEY_FILE");
     Ok(key.canonicalize()?)
 }
@@ -75,7 +75,7 @@ fn point_name(id: &str) -> String {
     format!("{POINTS}{id}.bin")
 }
 
-fn inventory(store: &dyn Store, prefix: &str, limit: usize) -> Result<BTreeSet<String>> {
+pub(super) fn inventory(store: &dyn Store, prefix: &str, limit: usize) -> Result<BTreeSet<String>> {
     let mut ids = BTreeSet::new();
     let mut probes = BTreeSet::new();
     let mut cursors = BTreeSet::new();
@@ -119,7 +119,7 @@ fn inventory(store: &dyn Store, prefix: &str, limit: usize) -> Result<BTreeSet<S
     Ok(ids)
 }
 
-fn exact_points(store: &dyn Store, points: &BTreeMap<String, String>) -> Result<()> {
+pub(super) fn exact_points(store: &dyn Store, points: &BTreeMap<String, String>) -> Result<()> {
     ensure!(
         inventory(store, POINTS, POINT_LIMIT)?
             .iter()
@@ -129,7 +129,7 @@ fn exact_points(store: &dyn Store, points: &BTreeMap<String, String>) -> Result<
     Ok(())
 }
 
-fn read_header(
+pub(super) fn read_header(
     store: &dyn Store,
     key: &Path,
     expected_hash: Option<&str>,
@@ -215,6 +215,51 @@ impl Inventory {
         inventory.validate()?;
         Ok(inventory)
     }
+}
+
+pub(super) fn trusted_point_ids(ids: &[String]) -> Result<BTreeSet<String>> {
+    ensure!(
+        !ids.is_empty() && ids.len() <= POINT_LIMIT,
+        "INVALID_REPLICA_POINT_SET"
+    );
+    let expected: BTreeSet<_> = ids.iter().cloned().collect();
+    ensure!(
+        expected.len() == ids.len() && expected.iter().all(|p| canonical_id(p)),
+        "INVALID_REPLICA_POINT_SET"
+    );
+    Ok(expected)
+}
+
+/// Pin an explicit complete inventory and verify the authenticated parent graph.
+pub(super) fn inspect_points(
+    store: &dyn Store,
+    key: &Path,
+    expected: &BTreeSet<String>,
+) -> Result<(String, String, BTreeMap<String, String>)> {
+    ensure!(
+        inventory(store, POINTS, POINT_LIMIT)? == *expected,
+        "REPLICA_POINT_SET_CHANGED"
+    );
+    let (_, vault, header) = read_header(store, key, None)?;
+    let mut inventory = Inventory::default();
+    let mut points = BTreeMap::new();
+    for p in expected {
+        let (_, manifest, hash) = open_manifest(store, &vault, p, None)?;
+        inventory.observe(manifest)?;
+        points.insert(p.clone(), hash);
+    }
+    inventory.validate()?;
+    exact_points(store, &points)?;
+    Ok((vault.vault_id().into(), header, points))
+}
+
+/// Recheck the whole metadata lineage against an independently pinned plan.
+pub(super) fn check_snapshot(store: &dyn Store, key: &Path, plan: &ReplicaPlan) -> Result<()> {
+    exact_points(store, &plan.points)?;
+    let (_, vault, _) = read_header(store, key, Some(&plan.header))?;
+    ensure!(vault.vault_id() == plan.vault, "REPLICA_HEADER_CHANGED");
+    Inventory::load(store, &vault, plan)?;
+    exact_points(store, &plan.points)
 }
 
 fn object_name(id: &str) -> String {
@@ -335,29 +380,7 @@ impl Session {
         separate(&key, &[from, to])?;
         separate(&path, &[from, to])?;
         let source_plan = require_readable(from)?;
-        ensure!(
-            !point_ids.is_empty() && point_ids.len() <= POINT_LIMIT,
-            "INVALID_REPLICA_POINT_SET"
-        );
-        let expected: BTreeSet<_> = point_ids.iter().cloned().collect();
-        ensure!(
-            expected.len() == point_ids.len() && expected.iter().all(|p| canonical_id(p)),
-            "INVALID_REPLICA_POINT_SET"
-        );
-        ensure!(
-            inventory(from, POINTS, POINT_LIMIT)? == expected,
-            "REPLICA_POINT_SET_CHANGED"
-        );
-        let (_, vault, header) = read_header(from, &key, None)?;
-        let mut inventory = Inventory::default();
-        let mut points = BTreeMap::new();
-        for p in expected {
-            let (_, manifest, hash) = open_manifest(from, &vault, &p, None)?;
-            inventory.observe(manifest)?;
-            points.insert(p, hash);
-        }
-        inventory.validate()?;
-        exact_points(from, &points)?;
+        let (vault, header, points) = inspect_points(from, &key, &trusted_point_ids(point_ids)?)?;
         let plan = ReplicaPlan {
             schema: 1,
             plugin_api: API,
@@ -365,7 +388,7 @@ impl Session {
             to: to.binding().instance.clone(),
             source_scope: from.scope()?,
             target_scope: to.scope()?,
-            vault: vault.vault_id().into(),
+            vault,
             header,
             points,
         };
@@ -389,6 +412,18 @@ impl Session {
         key: &Path,
         plan: &ReplicaPlan,
         state: &Path,
+    ) -> Result<Value> {
+        role::require_unmanaged(destination.store.as_ref())?;
+        self.copy_replica_inner(destination, key, plan, state, false)
+    }
+
+    pub(super) fn copy_replica_inner(
+        &self,
+        destination: &Session,
+        key: &Path,
+        plan: &ReplicaPlan,
+        state: &Path,
+        role_authorized: bool,
     ) -> Result<Value> {
         let from = self.store.as_ref();
         let to = destination.store.as_ref();
@@ -414,8 +449,16 @@ impl Session {
         let result = (|| -> Result<()> {
             let source_plan = require_readable(from)?;
             if let Some(source_plan) = source_plan {
-                ensure!(
+                let pinned_points_match = if role_authorized {
+                    source_plan
+                        .points
+                        .iter()
+                        .all(|(p, h)| plan.points.get(p) == Some(h))
+                } else {
                     source_plan.points == plan.points
+                };
+                ensure!(
+                    pinned_points_match
                         && source_plan.header == plan.header
                         && source_plan.vault == plan.vault,
                     "SOURCE_REPLICA_PLAN_CHANGED"

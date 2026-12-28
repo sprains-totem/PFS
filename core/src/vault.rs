@@ -16,6 +16,7 @@ use std::{
 use zeroize::Zeroizing;
 
 const BLOCK: u64 = 65536;
+pub const PUBLISH_OWNER: &str = "pfs.publish-owner.json";
 const MAGIC: &[u8; 8] = b"RCLONE\0\0";
 mod replica;
 use replica::replica_fence;
@@ -527,6 +528,10 @@ impl Catalog {
     pub fn capture(&self, root: &str, vault: &Vault) -> Result<Value> {
         self.guard_output(&vault.root)?;
         ensure!(replica_fence(&vault.root)?.is_none(), "READ_ONLY_REPLICA");
+        ensure!(
+            !safe_child(&vault.root, Path::new(PUBLISH_OWNER))?.try_exists()?,
+            "ROLE_REQUIRED"
+        );
         let source = self
             .sources()?
             .into_iter()

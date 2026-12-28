@@ -68,6 +68,9 @@ enum Action {
         /// Trusted offline plan. Required to detect both on-store markers being removed.
         #[arg(long)]
         replica_plan: Option<PathBuf>,
+        /// Portable trusted pin exported from a managed vault role.
+        #[arg(long, conflicts_with = "replica_plan")]
+        recovery_pin: Option<PathBuf>,
     },
     /// Pin the complete, explicitly trusted point set for an independent replica.
     ReplicaPlan {
@@ -100,11 +103,89 @@ enum Action {
         #[arg(long)]
         plan: PathBuf,
     },
+    /// Assign a previously published vault to a single local installation.
+    RoleAdopt {
+        #[arg(long)]
+        role_home: PathBuf,
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        points_file: PathBuf,
+        #[arg(long)]
+        allow_test_writes: bool,
+    },
+    /// Show the local role, trusted history and pending phase. No network access.
+    RoleStatus {
+        #[arg(long)]
+        role_home: PathBuf,
+    },
+    /// Export a portable trusted read pin. Does not grant publication.
+    RolePin {
+        #[arg(long)]
+        role_home: PathBuf,
+        point: String,
+        output: PathBuf,
+    },
+    /// Publish or resume the exact pending point on the managed active instance.
+    RolePublish {
+        #[arg(long)]
+        role_home: PathBuf,
+        vault: PathBuf,
+        key: PathBuf,
+        point: String,
+        #[arg(long)]
+        allow_test_writes: bool,
+    },
+    /// Pause managed publication and copy the complete trusted point set.
+    RoleCopy {
+        #[arg(long)]
+        role_home: PathBuf,
+        #[arg(long)]
+        destination: PathBuf,
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        allow_test_writes: bool,
+    },
+    /// Abandon a copy before cutover. Retains all data and evidence.
+    RoleCancel {
+        #[arg(long)]
+        role_home: PathBuf,
+        #[arg(long)]
+        key: PathBuf,
+    },
+    /// Verify the target, independently export a trial point, then switch roles.
+    RoleCutover {
+        #[arg(long)]
+        role_home: PathBuf,
+        #[arg(long)]
+        destination: PathBuf,
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        trial_point: String,
+        #[arg(long)]
+        trial_encrypted: PathBuf,
+        #[arg(long)]
+        trial_output: PathBuf,
+        #[arg(long)]
+        allow_test_writes: bool,
+    },
 }
 fn session(binding: &Path, env: &str) -> Result<Session> {
     let binding: Binding = serde_json::from_slice(&fs::read(binding)?)?;
     binding.session(std::env::var(env).ok().as_deref())
 }
+fn trusted_points(path: &Path) -> Result<Vec<String>> {
+    let path = path.canonicalize()?;
+    let stamp = pfs_core::Stamp::at(&path)?;
+    ensure!(stamp.size <= 4 * 1024 * 1024, "INVALID_REPLICA_POINT_SET");
+    let mut file = stamp.open(&path)?;
+    let points = serde_json::from_reader((&mut file).take(stamp.size + 1))?;
+    stamp.check(&path, &file)?;
+    Ok(points)
+}
+
 fn run() -> Result<Value> {
     let args = Args::parse();
     if matches!(args.action, Action::Describe) {
@@ -119,6 +200,7 @@ fn run() -> Result<Value> {
                 "replica",
                 "sync_package_preview",
                 "s3_multipart",
+                "local_recovery_role",
             ],
         );
         report["plugin_api"] = json!(API);
@@ -130,12 +212,15 @@ fn run() -> Result<Value> {
         });
         return Ok(report);
     }
+    if let Action::RoleStatus { role_home } = &args.action {
+        return role_status(role_home);
+    }
     let store = session(
         &args.binding.context("BINDING_REQUIRED")?,
         "PFS_STORAGE_AUTH",
     )?;
     match args.action {
-        Action::Describe => unreachable!(),
+        Action::Describe | Action::RoleStatus { .. } => unreachable!(),
         Action::Probe { allow_test_writes } => {
             ensure!(allow_test_writes, "ACTIVE_CONSENT_REQUIRED");
             store.probe()
@@ -168,9 +253,15 @@ fn run() -> Result<Value> {
             key,
             point,
             replica_plan,
+            recovery_pin,
         } => {
             let plan = replica_plan.as_deref().map(ReplicaPlan::read).transpose()?;
-            store.fetch_point(&vault, &key, &point, plan.as_ref())
+            let pin = recovery_pin.as_deref().map(RecoveryPin::read).transpose()?;
+            if let Some(pin) = &pin {
+                store.fetch_pinned(&vault, &key, &point, pin)
+            } else {
+                store.fetch_point(&vault, &key, &point, plan.as_ref())
+            }
         }
         Action::ReplicaPlan {
             destination,
@@ -179,13 +270,7 @@ fn run() -> Result<Value> {
             plan,
         } => {
             let to = session(&destination, "PFS_STORAGE_DEST_AUTH")?;
-            let points_file = points_file.canonicalize()?;
-            let stamp = pfs_core::Stamp::at(&points_file)?;
-            ensure!(stamp.size <= 4 * 1024 * 1024, "INVALID_REPLICA_POINT_SET");
-            let mut file = stamp.open(&points_file)?;
-            let points: Vec<String> = serde_json::from_reader((&mut file).take(stamp.size + 1))?;
-            stamp.check(&points_file, &file)?;
-            store.plan_replica(&to, &key, &points, &plan)
+            store.plan_replica(&to, &key, &trusted_points(&points_file)?, &plan)
         }
         Action::ReplicaCopy {
             destination,
@@ -200,6 +285,63 @@ fn run() -> Result<Value> {
         }
         Action::ReplicaVerify { key, plan } => {
             store.verify_replica(&key, &ReplicaPlan::read(&plan)?)
+        }
+        Action::RoleAdopt {
+            role_home,
+            key,
+            points_file,
+            allow_test_writes,
+        } => {
+            ensure!(allow_test_writes, "ACTIVE_CONSENT_REQUIRED");
+            store.adopt_role(&role_home, &key, &trusted_points(&points_file)?)
+        }
+        Action::RolePin {
+            role_home,
+            point,
+            output,
+        } => store.role_pin(&role_home, &point, &output),
+        Action::RolePublish {
+            role_home,
+            vault,
+            key,
+            point,
+            allow_test_writes,
+        } => {
+            ensure!(allow_test_writes, "ACTIVE_CONSENT_REQUIRED");
+            store.publish_role_point(&role_home, &vault, &key, &point)
+        }
+        Action::RoleCopy {
+            role_home,
+            destination,
+            key,
+            allow_test_writes,
+        } => {
+            ensure!(allow_test_writes, "ACTIVE_CONSENT_REQUIRED");
+            let to = session(&destination, "PFS_STORAGE_DEST_AUTH")?;
+            store.copy_role(&to, &role_home, &key)
+        }
+        Action::RoleCancel { role_home, key } => store.cancel_role_copy(&role_home, &key),
+        Action::RoleCutover {
+            role_home,
+            destination,
+            key,
+            trial_point,
+            trial_encrypted,
+            trial_output,
+            allow_test_writes,
+        } => {
+            ensure!(allow_test_writes, "ACTIVE_CONSENT_REQUIRED");
+            let to = session(&destination, "PFS_STORAGE_DEST_AUTH")?;
+            store.cutover_role(
+                &to,
+                &role_home,
+                &key,
+                &Trial {
+                    point: trial_point,
+                    encrypted: trial_encrypted,
+                    output: trial_output,
+                },
+            )
         }
     }
 }

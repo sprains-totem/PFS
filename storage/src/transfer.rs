@@ -2,7 +2,7 @@
 use super::*;
 use pfs_core::{
     private_dir,
-    vault::{REPLICA_COMPLETE, REPLICA_INTENT, Vault},
+    vault::{Point, REPLICA_COMPLETE, REPLICA_INTENT, Vault},
 };
 
 pub(super) const HEADER: &str = "vault.meta.json";
@@ -66,22 +66,22 @@ struct Publication {
     error: Option<String>,
 }
 
-impl Session {
-    /// Fresh active probe in this exact session. No capability file can authorize publication.
-    pub fn publish_point(
-        &self,
-        root: &Path,
-        key: &Path,
-        point: &str,
-        allow_initialize: bool,
-    ) -> Result<Value> {
-        let store = self.store.as_ref();
-        ensure!(
-            !exists(store, REPLICA_INTENT)? && !exists(store, REPLICA_COMPLETE)?,
-            "READ_ONLY_REPLICA"
-        );
+pub(super) struct PreparedPoint {
+    root: PathBuf,
+    pub(super) vault: Vault,
+    pub(super) manifest_key: String,
+    manifest: tempfile::NamedTempFile,
+    pub(super) plan: Point,
+    header: tempfile::NamedTempFile,
+    pub(super) header_hash: String,
+    pub(super) manifest_hash: String,
+}
+
+impl PreparedPoint {
+    pub(super) fn open(root: &Path, key: &Path, point: &str) -> Result<Self> {
         let root = root.canonicalize()?;
         let vault = Vault::open(&root, key)?;
+        ensure!(pfs_core::vault::canonical_id(point), "INVALID_ID");
         let manifest_key = format!("{POINTS}{point}.bin");
         validate(&manifest_key)?;
         let manifest = freeze(&root, &manifest_key, MANIFEST_MAX)?;
@@ -96,6 +96,56 @@ impl Session {
             anchored_vault.vault_id() == vault.vault_id(),
             "SOURCE_CHANGED"
         );
+        let header_hash = hash_path(header.path())?;
+        let manifest_hash = hash_path(manifest.path())?;
+        Ok(Self {
+            root,
+            vault,
+            manifest_key,
+            manifest,
+            plan,
+            header,
+            header_hash,
+            manifest_hash,
+        })
+    }
+}
+
+impl Session {
+    /// Fresh active probe in this exact session. No capability file can authorize publication.
+    pub fn publish_point(
+        &self,
+        root: &Path,
+        key: &Path,
+        point: &str,
+        allow_initialize: bool,
+    ) -> Result<Value> {
+        let store = self.store.as_ref();
+        ensure!(
+            !exists(store, REPLICA_INTENT)? && !exists(store, REPLICA_COMPLETE)?,
+            "READ_ONLY_REPLICA"
+        );
+        role::require_unmanaged(store)?;
+        self.publish_prepared(PreparedPoint::open(root, key, point)?, allow_initialize)
+    }
+
+    pub(super) fn publish_prepared(
+        &self,
+        prepared: PreparedPoint,
+        allow_initialize: bool,
+    ) -> Result<Value> {
+        let store = self.store.as_ref();
+        let PreparedPoint {
+            root,
+            vault,
+            manifest_key,
+            manifest,
+            plan,
+            header,
+            header_hash: head_hash,
+            manifest_hash,
+        } = prepared;
+        let point = plan.id.as_str();
         let mut report = Publication {
             stage: "check_target",
             point: point.into(),
@@ -105,8 +155,6 @@ impl Session {
             ..Publication::default()
         };
         let result = (|| -> Result<()> {
-            let head_hash = hash_path(header.path())?;
-            let manifest_hash = hash_path(manifest.path())?;
             let watch = Watch::open(
                 &root,
                 &report.instance,
@@ -213,6 +261,27 @@ impl Session {
         point: &str,
         expected: Option<&ReplicaPlan>,
     ) -> Result<Value> {
+        self.fetch_checked(root, key, point, expected, None)
+    }
+
+    pub fn fetch_pinned(
+        &self,
+        root: &Path,
+        key: &Path,
+        point: &str,
+        pin: &RecoveryPin,
+    ) -> Result<Value> {
+        self.fetch_checked(root, key, point, None, Some(pin))
+    }
+
+    fn fetch_checked(
+        &self,
+        root: &Path,
+        key: &Path,
+        point: &str,
+        expected: Option<&ReplicaPlan>,
+        pin: Option<&RecoveryPin>,
+    ) -> Result<Value> {
         let root = root.canonicalize()?;
         ensure!(root.is_dir(), "INVALID_ROOT");
         ensure!(
@@ -220,16 +289,28 @@ impl Session {
             "KEY_MUST_BE_SEPARATE"
         );
         let store = self.store.as_ref();
+        replicate::separate(&root, &[store])?;
         let replica = super::replicate::require_readable(store)?;
         if let Some(expected) = expected {
             ensure!(replica.as_ref() == Some(expected), "REPLICA_PLAN_CHANGED");
         }
+        if let Some(pin) = pin {
+            pin.check_store(store, point)?;
+        } else if replica.is_none() {
+            ensure!(
+                !exists(store, pfs_core::vault::PUBLISH_OWNER)?,
+                "RECOVERY_PIN_REQUIRED"
+            );
+        }
         ensure!(
             !safe_child(&root, Path::new(REPLICA_INTENT))?.try_exists()?
-                && !safe_child(&root, Path::new(REPLICA_COMPLETE))?.try_exists()?,
+                && !safe_child(&root, Path::new(REPLICA_COMPLETE))?.try_exists()?
+                && !safe_child(&root, Path::new(pfs_core::vault::PUBLISH_OWNER))?.try_exists()?,
             "READ_ONLY_REPLICA"
         );
-        if let Some(plan) = &replica {
+        if pin.is_none()
+            && let Some(plan) = &replica
+        {
             plan.point_digest(point)?;
         }
         let manifest_key = format!("{POINTS}{point}.bin");
@@ -240,7 +321,16 @@ impl Session {
         fs::copy(header.path(), anchored.join(HEADER))?;
         let vault = Vault::open(&anchored, key)?;
         let manifest = download(store, &manifest_key, MANIFEST_MAX)?;
-        super::replicate::check_read_pin(replica.as_ref(), point, header.path(), manifest.path())?;
+        if let Some(pin) = pin {
+            pin.check_bytes(header.path(), manifest.path())?;
+        } else {
+            super::replicate::check_read_pin(
+                replica.as_ref(),
+                point,
+                header.path(),
+                manifest.path(),
+            )?;
+        }
         let plan = vault.inspect_cipher_manifest(point, manifest.path())?;
         let fixed_header = safe_child(&root, Path::new(HEADER))?;
         let mut entries = fs::read_dir(&root)?;

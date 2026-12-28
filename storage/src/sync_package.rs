@@ -46,6 +46,7 @@ fn fix_ticket(path: &Path, expected: &Ticket) -> Result<()> {
 impl Session {
     pub fn upload_sync_package(&self, input: &Path, state: &Path) -> Result<Value> {
         let store = self.store.as_ref();
+        role::require_unmanaged(store)?;
         let input = input.canonicalize()?;
         let stamp = Stamp::at(&input)?;
         let mut file = stamp.open(&input)?;

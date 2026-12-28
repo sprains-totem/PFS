@@ -58,7 +58,7 @@ pub fn error_report(error: &anyhow::Error) -> Value {
     json!({
         "error": message,
         "code": code,
-        "retryable": matches!(code, "SPACE_BUSY" | "REPLICA_BUSY" | "SYNC_JOURNAL_BUSY" | "MULTIPART_BUSY" | "RETRY_LATER"),
+        "retryable": matches!(code, "SPACE_BUSY" | "REPLICA_BUSY" | "SYNC_JOURNAL_BUSY" | "MULTIPART_BUSY" | "ROLE_BUSY" | "RETRY_LATER"),
     })
 }
 

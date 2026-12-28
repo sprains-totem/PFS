@@ -21,6 +21,7 @@ class Endpoint(ThreadingHTTPServer):
         self.business_writes = []
         self.held_write = threading.Event()
         self.release_write = threading.Event()
+        self.finished_write = threading.Event()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -62,9 +63,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.server.mode == "before-complete" and self.key.endswith("/replica.complete.json"):
             self.close_connection = True
             return
+        hold_retire = (self.server.mode == "hold-retire"
+                       and self.key.endswith("/pfs.retired-owner.json"))
+        if hold_retire:
+            self.server.held_write.set()
+            self.server.release_write.wait(15)
         self.server.data[self.key] = data
         if not canary:
             self.server.business_writes.append(self.key)
+        if hold_retire:
+            self.server.finished_write.set()
+            self.close_connection = True
+            return
         if self.server.mode == "objects-uncertain" and "/objects/" in self.key:
             self.close_connection = True
             return
