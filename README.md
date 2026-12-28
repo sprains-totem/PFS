@@ -70,3 +70,7 @@ target/release/pfs-restore --vault /path/to/empty-vault --key /separate/location
 详见 [格式与运行边界](docs/format.md)、[性能原始数据](docs/performance.jsonl)。
 
 可用 `pfs-storage` 将已捕获的加密恢复点发布到通过能力探测的本地目录、S3 兼容桶或 WebDAV，再凭可信恢复点 ID 取回。也可将完整的已发布点集合复制到独立加密副本，并在源离线时单独核验与恢复。见[存储配置、恢复演练与限制](docs/storage.md)。
+
+## Android
+
+Android 调试包支持按系统授权只读浏览文件夹、照片与视频。可独立构建。见 [Android 安装、权限和回归记录](docs/android.md)。

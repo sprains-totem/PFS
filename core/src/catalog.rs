@@ -462,19 +462,6 @@ pub(crate) fn row_stamp(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Sta
         modified: r.get(i + 4)?,
     })
 }
-pub fn kind(ext: &str) -> &'static str {
-    match ext {
-        "jpg" | "jpeg" | "png" | "heic" | "heif" | "gif" | "webp" | "bmp" | "tif" | "tiff"
-        | "dng" | "raw" | "cr2" | "arw" | "avif" | "svg" => "图片",
-        "mp4" | "mov" | "mkv" | "avi" | "webm" | "m4v" | "wmv" | "flv" => "视频",
-        "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "aiff" | "opus" => "音频",
-        "pdf" | "md" | "txt" | "doc" | "docx" | "xlsx" | "xls" | "csv" | "ppt" | "pptx" | "rtf"
-        | "pages" | "epub" | "numbers" | "key" => "文档",
-        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" => "压缩包",
-        _ => "其他",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

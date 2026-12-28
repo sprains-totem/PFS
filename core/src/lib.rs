@@ -24,6 +24,8 @@ mod query;
 pub use catalog::*;
 #[cfg(feature = "catalog")]
 pub use query::*;
+pub mod grants;
+pub use grants::kind;
 pub mod protocol;
 #[cfg(feature = "vault")]
 pub mod vault;
