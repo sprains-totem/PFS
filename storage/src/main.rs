@@ -87,6 +87,16 @@ enum Action {
         #[arg(long)]
         max_whole_bytes: Option<u64>,
     },
+    /// Export a key-free HTTPS read pin for Android, with a separate trust code.
+    OnlinePin {
+        key: PathBuf,
+        point: String,
+        output: PathBuf,
+        #[arg(long)]
+        replica_plan: Option<PathBuf>,
+        #[arg(long, conflicts_with = "replica_plan")]
+        recovery_pin: Option<PathBuf>,
+    },
     /// Pin the complete, explicitly trusted point set for an independent replica.
     ReplicaPlan {
         #[arg(long)]
@@ -217,6 +227,7 @@ fn run() -> Result<Option<Value>> {
                 "s3_multipart",
                 "local_recovery_role",
                 "read_range",
+                "online_pin",
             ],
         );
         report["plugin_api"] = json!(API);
@@ -299,6 +310,17 @@ fn run() -> Result<Option<Value>> {
             let bytes = reader.read(&asset, offset, length, max_whole_bytes)?;
             std::io::stdout().lock().write_all(&bytes)?;
             return Ok(None);
+        }
+        Action::OnlinePin {
+            key,
+            point,
+            output,
+            replica_plan,
+            recovery_pin,
+        } => {
+            let plan = replica_plan.as_deref().map(ReplicaPlan::read).transpose()?;
+            let pin = recovery_pin.as_deref().map(RecoveryPin::read).transpose()?;
+            store.export_online_pin(&key, &point, plan.as_ref(), pin.as_ref(), &output)
         }
         Action::ReplicaPlan {
             destination,

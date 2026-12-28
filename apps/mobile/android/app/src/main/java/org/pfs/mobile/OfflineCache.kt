@@ -1,14 +1,19 @@
 package org.pfs.mobile
 
 import android.content.Context
+import android.content.res.AssetFileDescriptor
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
 import android.os.StatFs
+import android.os.SystemClock
+import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.system.StructPollfd
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.Executors
@@ -56,7 +61,7 @@ internal class OfflineCache(context: Context) {
                 val initialSpace = StatFs(dir.path).availableBytes
                 val allowance = (initialSpace - RESERVE).coerceIn(0, limit)
                 check(allowance > 0 && fd.length <= allowance) { "OFFLINE_FREE_SPACE" }
-                fd.createInputStream().use { input ->
+                input(fd, job).use { input ->
                     FileOutputStream(stage).use { output ->
                         val bytes = ByteArray(128 * 1024)
                         var total = 0L
@@ -103,7 +108,7 @@ internal class OfflineCache(context: Context) {
                 ?: error("OFFLINE_INPUT_UNAVAILABLE")
             fd.use {
                 check(fd.length < 0 || fd.length == material.size.toLong()) { "INVALID_RECOVERY_KEY" }
-                fd.createInputStream().use { input ->
+                input(fd, job).use { input ->
                     var offset = 0
                     while (offset < material.size) {
                         job.check()
@@ -122,10 +127,84 @@ internal class OfflineCache(context: Context) {
         }
     }
 
+    fun getPin(uri: Uri, job: Job): ByteArray {
+        check(uri.scheme == "content") { "OFFLINE_PICKER_REQUIRED" }
+        val fd = app.contentResolver.openAssetFileDescriptor(uri, "r", job.signal)
+            ?: error("OFFLINE_INPUT_UNAVAILABLE")
+        fd.use {
+            val max = 8192
+            check(fd.length <= max) { "INVALID_ONLINE_PIN" }
+            input(fd, job).use { input ->
+                val bytes = ByteArray(max)
+                var pos = 0
+                while (pos < max) {
+                    job.check()
+                    val n = input.read(bytes, pos, max - pos)
+                    if (n < 0) break
+                    check(n > 0) { "OFFLINE_INPUT_UNAVAILABLE" }
+                    pos += n
+                }
+                check(input.read() < 0) { "INVALID_ONLINE_PIN" }
+                job.check()
+                return bytes.copyOf(pos)
+            }
+        }
+    }
+
     fun evict(expected: Pin) {
         check(pinned() == expected) { "OFFLINE_PIN_CHANGED" }
         Files.delete(expected.file.toPath())
         syncDirectory()
+    }
+
+    private fun input(asset: AssetFileDescriptor, job: Job): InputStream {
+        job.check()
+        val fd = asset.fileDescriptor
+        if (OsConstants.S_ISREG(Os.fstat(fd).st_mode)) return asset.createInputStream()
+
+        // A provider can stream through a pipe. CancellationSignal covers
+        // descriptor acquisition but does not interrupt InputStream.read().
+        check(asset.startOffset == 0L) { "OFFLINE_INPUT_UNAVAILABLE" }
+        val flags = Os.fcntlInt(fd, OsConstants.F_GETFL, 0)
+        Os.fcntlInt(fd, OsConstants.F_SETFL, flags or OsConstants.O_NONBLOCK)
+        return object : InputStream() {
+            private var remaining = asset.declaredLength
+            private val poll = arrayOf(StructPollfd().apply {
+                this.fd = fd
+                events = OsConstants.POLLIN.toShort()
+            })
+
+            override fun read(): Int {
+                val one = ByteArray(1)
+                return try { if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 255 }
+                finally { one.fill(0) }
+            }
+
+            override fun read(bytes: ByteArray, offset: Int, count: Int): Int {
+                job.check()
+                require(offset >= 0 && count >= 0 && count <= bytes.size - offset)
+                if (count == 0) return 0
+                if (remaining == 0L) return -1
+                val length = if (remaining < 0) count else minOf(remaining, count.toLong()).toInt()
+                val deadline = SystemClock.elapsedRealtime() + INPUT_IDLE_MS
+                while (true) {
+                    job.check()
+                    val wait = deadline - SystemClock.elapsedRealtime()
+                    check(wait > 0) { "OFFLINE_INPUT_UNAVAILABLE" }
+                    try {
+                        if (Os.poll(poll, minOf(wait, INPUT_POLL_MS).toInt()) == 0) continue
+                        job.check()
+                        val read = Os.read(fd, bytes, offset, length)
+                        job.check()
+                        if (read == 0) return -1
+                        if (remaining > 0) remaining -= read
+                        return read
+                    } catch (e: ErrnoException) {
+                        if (e.errno != OsConstants.EINTR && e.errno != OsConstants.EAGAIN) throw e
+                    }
+                }
+            }
+        }
     }
 
     private fun syncDirectory() {
@@ -152,6 +231,8 @@ internal class OfflineCache(context: Context) {
 
     companion object {
         private const val RESERVE = 32L * 1024 * 1024
+        private const val INPUT_IDLE_MS = 15_000L
+        private const val INPUT_POLL_MS = 100L
         val queue = Executors.newSingleThreadExecutor()
         private val cancellation = Executors.newCachedThreadPool()
     }

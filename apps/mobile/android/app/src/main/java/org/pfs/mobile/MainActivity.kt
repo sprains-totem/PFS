@@ -107,6 +107,9 @@ class MainActivity : Activity() {
         button(sourceButtons, "照片与视频") { selectMedia() }
         button(sourceButtons, "离线恢复点") { startActivity(Intent(this, OfflineActivity::class.java)) }
         val controls = line(content)
+        button(controls, "云端直读") {
+            startActivity(Intent(this, OfflineActivity::class.java).putExtra(OfflineActivity.ONLINE, true))
+        }
         up = button(controls, "返回上层") { backFolder() }
         button(controls, "刷新") { reload() }
         stop = button(controls, "取消读取") {

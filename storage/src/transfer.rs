@@ -83,6 +83,17 @@ pub(super) struct TrustedPoint {
     header: tempfile::NamedTempFile,
     manifest: tempfile::NamedTempFile,
 }
+impl TrustedPoint {
+    pub(super) fn header_digest(&self) -> Result<String> {
+        hash_path(self.header.path())
+    }
+    pub(super) fn manifest_digest(&self) -> Result<String> {
+        hash_path(self.manifest.path())
+    }
+    pub(super) fn manifest_size(&self) -> Result<u64> {
+        Ok(self.manifest.as_file().metadata()?.len())
+    }
+}
 
 pub(super) fn open_point(
     store: &dyn Store,

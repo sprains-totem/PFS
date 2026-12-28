@@ -22,6 +22,7 @@ pub const MAX_READ_BYTES: usize = 16 * 1024 * 1024;
 pub const PUBLISH_OWNER: &str = "pfs.publish-owner.json";
 const MAGIC: &[u8; 8] = b"RCLONE\0\0";
 pub mod offline;
+pub mod online;
 mod replica;
 use replica::replica_fence;
 pub use replica::{

@@ -11,16 +11,18 @@ import xml.etree.ElementTree as ET
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--adb', default='adb')
-parser.add_argument('--port', default=5037, type=int)
-parser.add_argument('--serial', required=True)
-parser.add_argument('--keep-installed', action='store_true')
-parser.add_argument('--media', action='store_true', help='also test Android 15 selected-photo authorization')
-parser.add_argument('--offline', action='store_true', help='also exercise the encrypted offline preview')
-parser.add_argument('--offline-only', action='store_true', help='run only the encrypted offline preview')
-p = parser.parse_args()
-assert re.fullmatch(r'emulator-\d+', p.serial), 'Only a dedicated Android emulator is supported'
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--adb', default='adb')
+    parser.add_argument('--port', default=5037, type=int)
+    parser.add_argument('--serial', required=True)
+    parser.add_argument('--keep-installed', action='store_true')
+    parser.add_argument('--media', action='store_true', help='also test Android 15 selected-photo authorization')
+    parser.add_argument('--offline', action='store_true', help='also exercise the encrypted offline preview')
+    parser.add_argument('--offline-only', action='store_true', help='run only the encrypted offline preview')
+    return parser.parse_args()
+
+
 PKG = 'org.pfs.mobile'
 ACTIVITY = PKG + '/.MainActivity'
 BASE = '/sdcard/Documents/PFS-M0-Tests'
@@ -149,6 +151,45 @@ def check_media():
     print('PASS selected photo only, no broad grant, process restart, Android revocation, source hashes')
 
 
+def picker(name):
+    # Wait for the new activity, not the disabled UI of its caller.
+    wait('Show roots')
+    # MediaStore can update Recent shortly after the picker is visible.
+    for _ in range(3):
+        row = find(name)
+        if row is not None:
+            tap_node(row, name)
+            return
+    # The picker may retain its previous view. Use the local Downloads
+    # root and scroll the file list when the fixture is below the fold.
+    tap('Show roots')
+    downloads = next((node for node in nodes() if node.get('text') == 'Downloads'
+                      and node.get('enabled') == 'true'), None)
+    if downloads is not None:
+        page = nodes()
+        parents = {child: parent for parent in page for child in parent}
+        target = next((node for node in page if node.get('text') == 'Downloads'), None)
+        while target is not None and target.get('clickable') != 'true':
+            target = parents.get(target)
+        tap_node(target if target is not None else downloads, 'Downloads')
+    for _ in range(8):
+        page = nodes()
+        row = next((node for node in page if node.get('text') == name), None)
+        if row is not None:
+            tap_node(row, name)
+            return
+        area = next((node for node in page if node.get('scrollable') == 'true'), None)
+        if area is None:
+            break
+        x1, y1, x2, y2 = map(int, re.findall(r'\d+', area.get('bounds', '')))
+        x = (x1 + x2) // 2
+        h = y2 - y1
+        shell('input', 'swipe', str(x), str(y1 + 4 * h // 5), str(x), str(y1 + h // 5), '250')
+    labels = [n.get('text') or n.get('content-desc') for n in nodes()
+              if n.get('text') or n.get('content-desc')]
+    raise AssertionError(f'Picker could not find {name!r}, visible labels: {labels}')
+
+
 def check_offline():
     from hashlib import sha256
     import json
@@ -161,44 +202,6 @@ def check_offline():
 
     def run(*cmd):
         return json.loads(subprocess.check_output([str(arg) for arg in cmd], timeout=30))
-
-    def picker(name):
-        # Wait for the new activity, not the disabled UI of its caller.
-        wait('Show roots')
-        # MediaStore can update Recent shortly after the picker is visible.
-        for _ in range(3):
-            row = find(name)
-            if row is not None:
-                tap_node(row, name)
-                return
-        # The picker may retain its previous view. Use the local Downloads
-        # root and scroll the file list when the fixture is below the fold.
-        tap('Show roots')
-        downloads = next((node for node in nodes() if node.get('text') == 'Downloads'
-                          and node.get('enabled') == 'true'), None)
-        if downloads is not None:
-            page = nodes()
-            parents = {child: parent for parent in page for child in parent}
-            target = next((node for node in page if node.get('text') == 'Downloads'), None)
-            while target is not None and target.get('clickable') != 'true':
-                target = parents.get(target)
-            tap_node(target if target is not None else downloads, 'Downloads')
-        for _ in range(8):
-            page = nodes()
-            row = next((node for node in page if node.get('text') == name), None)
-            if row is not None:
-                tap_node(row, name)
-                return
-            area = next((node for node in page if node.get('scrollable') == 'true'), None)
-            if area is None:
-                break
-            x1, y1, x2, y2 = map(int, re.findall(r'\d+', area.get('bounds', '')))
-            x = (x1 + x2) // 2
-            h = y2 - y1
-            shell('input', 'swipe', str(x), str(y1 + 4 * h // 5), str(x), str(y1 + h // 5), '250')
-        labels = [n.get('text') or n.get('content-desc') for n in nodes()
-                  if n.get('text') or n.get('content-desc')]
-        raise AssertionError(f'Picker could not find {name!r}, visible labels: {labels}')
 
     def import_pack(name, code, message='已核验并保留加密包'):
         tap('桌面校验码')
@@ -341,6 +344,7 @@ def check_offline():
             position = wait('播放位置：', True)
             after_play = int(re.search(r'：(\d+) 秒', position.get('text')).group(1))
             assert before_play < after_play < 48, (before_play, after_play)
+            tap_node(play, 'resume before background')
             shell('input', 'keyevent', 'KEYCODE_HOME')
             open_app()
             if find('离线缓存已固定 · 已锁定') is None:
@@ -363,7 +367,7 @@ def check_offline():
             assert not shell('run-as', PKG, 'ls', '-A', private).strip()
             assert shell('sha256sum', *paths) == before_remote
             assert local_hashes(source) == before_local
-            print('PASS detached code, corrupt ciphertext rejection, metadata-only missing content, cache pin, wrong key, flight mode, search/pages, PNG/text/WAV seek and play, background and restart lock, explicit eviction and unchanged sources')
+            print('PASS detached code, corrupt ciphertext rejection, metadata-only missing content, cache pin, wrong key, flight mode, search/pages, PNG/text/WAV seek and play, background lock during playback, restart lock, explicit eviction and unchanged sources')
         finally:
             shell('am', 'force-stop', PKG)
             # Only synthetic fixtures from this run can name a state file
@@ -374,75 +378,83 @@ def check_offline():
             shell('rm', '-f', *paths, large)
 
 
-assert shell('getprop', 'ro.kernel.qemu').strip() == b'1'
-assert shell('getprop', 'ro.build.version.sdk').strip() == b'35'
-apk = ROOT / 'dist/PFS-Android-debug.apk'
-if p.offline_only:
-    assert p.keep_installed or not shell('pm', 'path', PKG).strip(), 'Pass --keep-installed to reuse the lab install.'
-    adb('install', '-r', str(apk))
-    check_offline()
-    raise SystemExit(0)
-
-with tempfile.TemporaryDirectory() as tmp:
-    files = Path(tmp)
-    for i in range(62):
-        (files / f'fixture-{i:03}.txt').write_text(f'fixture-{i}\n')
-    nested = files / '子目录'
-    nested.mkdir()
-    (nested / 'child-note.txt').write_text('nested\n')
-    app_installed = bool(shell('pm', 'path', PKG).strip())
-    if app_installed and not p.keep_installed:
-        raise SystemExit('Use a dedicated clean emulator, or pass --keep-installed to reuse the lab install.')
-    shell('mkdir', '-p', BASE)
-    adb('push', f'{files}/.', BASE)
-    before = source_hashes(BASE)
-    adb('install', '-r', str(apk))
-    open_app()
-    if find('已授权文件夹') is None:
-        tap('选择文件夹')
-        if find('Documents') is not None and find('PFS-M0-Tests') is None:
-            tap('Documents')
-        if find('Files in PFS-M0-Tests') is None:
-            tap('PFS-M0-Tests')
-        tap('USE THIS FOLDER')
-        tap('ALLOW')
-    wait('第 1–30 项 · 只读')
-    tap('子目录', True)
-    wait('child-note.txt', True)
-    tap('返回上层')
-    wait('第 1–30 项 · 只读')
-    tap('下一页')
-    wait('第 31–60 项 · 只读')
-    wait('fixture-029.txt', True)
-    tap('下一页')
-    wait('第 61–63 项 · 只读')
-    wait('fixture-061.txt', True)
-    assert wait('下一页').get('enabled') == 'false'
-    tap('搜索文件名')
-    shell('input', 'text', 'fixture-061')
-    shell('input', 'keyevent', 'KEYCODE_BACK')
-    wait('第 1–1 项 · 只读')
-    wait('fixture-061.txt', True)
-
-    shell('input', 'keyevent', 'KEYCODE_HOME')
-    open_app()
-    wait('fixture-061.txt', True)
-    restart()
-    wait('第 1–30 项 · 只读')
-    granted = shell('dumpsys', 'activity', 'permissions').decode()
-    assert re.search(r'UriPermission\{[^\n]*PFS-M0-Tests[^\n]*\n'
-                     r'[^\n]*targetPkg=org\.pfs\.mobile\n[^\n]*persisted=0x1\b', granted), granted
-    tap('断开文件夹')
-    wait('请选择文件夹，或授权查看照片与视频')
-    grants = shell('dumpsys', 'activity', 'permissions').decode()
-    assert not re.search(r'UriPermission\{[^\n]*PFS-M0-Tests[^\n]*\n'
-                         r'[^\n]*targetPkg=org\.pfs\.mobile\n[^\n]*persisted=0x[1-9a-f]', grants), grants
-    restart()
-    wait('请选择文件夹，或授权查看照片与视频')
-    assert find('fixture-', True) is None
-    assert before == source_hashes(BASE)
-    print('PASS SAF read-only grant, child navigation, stable pages, filtered page, foreground refresh, process restart, release and source hashes')
-    if p.media:
-        check_media()
-    if p.offline:
+def main():
+    global p
+    p = arguments()
+    assert re.fullmatch(r'emulator-\d+', p.serial), 'Only a dedicated Android emulator is supported'
+    assert shell('getprop', 'ro.kernel.qemu').strip() == b'1'
+    assert shell('getprop', 'ro.build.version.sdk').strip() == b'35'
+    apk = ROOT / 'dist/PFS-Android-debug.apk'
+    if p.offline_only:
+        assert p.keep_installed or not shell('pm', 'path', PKG).strip(), 'Pass --keep-installed to reuse the lab install.'
+        adb('install', '-r', str(apk))
         check_offline()
+        raise SystemExit(0)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        files = Path(tmp)
+        for i in range(62):
+            (files / f'fixture-{i:03}.txt').write_text(f'fixture-{i}\n')
+        nested = files / '子目录'
+        nested.mkdir()
+        (nested / 'child-note.txt').write_text('nested\n')
+        app_installed = bool(shell('pm', 'path', PKG).strip())
+        if app_installed and not p.keep_installed:
+            raise SystemExit('Use a dedicated clean emulator, or pass --keep-installed to reuse the lab install.')
+        shell('mkdir', '-p', BASE)
+        adb('push', f'{files}/.', BASE)
+        before = source_hashes(BASE)
+        adb('install', '-r', str(apk))
+        open_app()
+        if find('已授权文件夹') is None:
+            tap('选择文件夹')
+            if find('Documents') is not None and find('PFS-M0-Tests') is None:
+                tap('Documents')
+            if find('Files in PFS-M0-Tests') is None:
+                tap('PFS-M0-Tests')
+            tap('USE THIS FOLDER')
+            tap('ALLOW')
+        wait('第 1–30 项 · 只读')
+        tap('子目录', True)
+        wait('child-note.txt', True)
+        tap('返回上层')
+        wait('第 1–30 项 · 只读')
+        tap('下一页')
+        wait('第 31–60 项 · 只读')
+        wait('fixture-029.txt', True)
+        tap('下一页')
+        wait('第 61–63 项 · 只读')
+        wait('fixture-061.txt', True)
+        assert wait('下一页').get('enabled') == 'false'
+        tap('搜索文件名')
+        shell('input', 'text', 'fixture-061')
+        shell('input', 'keyevent', 'KEYCODE_BACK')
+        wait('第 1–1 项 · 只读')
+        wait('fixture-061.txt', True)
+
+        shell('input', 'keyevent', 'KEYCODE_HOME')
+        open_app()
+        wait('fixture-061.txt', True)
+        restart()
+        wait('第 1–30 项 · 只读')
+        granted = shell('dumpsys', 'activity', 'permissions').decode()
+        assert re.search(r'UriPermission\{[^\n]*PFS-M0-Tests[^\n]*\n'
+                         r'[^\n]*targetPkg=org\.pfs\.mobile\n[^\n]*persisted=0x1\b', granted), granted
+        tap('断开文件夹')
+        wait('请选择文件夹，或授权查看照片与视频')
+        grants = shell('dumpsys', 'activity', 'permissions').decode()
+        assert not re.search(r'UriPermission\{[^\n]*PFS-M0-Tests[^\n]*\n'
+                             r'[^\n]*targetPkg=org\.pfs\.mobile\n[^\n]*persisted=0x[1-9a-f]', grants), grants
+        restart()
+        wait('请选择文件夹，或授权查看照片与视频')
+        assert find('fixture-', True) is None
+        assert before == source_hashes(BASE)
+        print('PASS SAF read-only grant, child navigation, stable pages, filtered page, foreground refresh, process restart, release and source hashes')
+        if p.media:
+            check_media()
+        if p.offline:
+            check_offline()
+
+
+if __name__ == "__main__":
+    main()

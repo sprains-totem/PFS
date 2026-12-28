@@ -17,6 +17,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 mod offline;
+mod online;
 
 struct Sessions {
     next: i64,
@@ -72,6 +73,7 @@ extern "system" fn Java_org_pfs_mobile_Core_describe(mut env: JNIEnv, _: JClass)
                 "metadata_page",
                 "offline_bundle",
                 "offline_range",
+                "online_point_read",
             ],
         )
         .to_string()),

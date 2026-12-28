@@ -4,7 +4,10 @@ use super::{
     transfer::{self, TrustedPoint},
     *,
 };
-use pfs_core::vault::{MAX_READ_BYTES, Object};
+use pfs_core::vault::{
+    MAX_READ_BYTES, Object,
+    online::{ONLINE_PIN_SCHEMA, OnlinePin, validate_catalog_bounds},
+};
 
 pub struct PointReader<'a> {
     store: &'a dyn Store,
@@ -12,6 +15,54 @@ pub struct PointReader<'a> {
 }
 
 impl Session {
+    /// Export the exact trusted point for a read-only HTTPS client. Inspect
+    /// the binding and authenticate the manifest with the desktop's existing
+    /// owner/replica checks before issuing a pin.
+    pub fn export_online_pin(
+        &self,
+        key: &Path,
+        point: &str,
+        replica: Option<&ReplicaPlan>,
+        pin: Option<&RecoveryPin>,
+        output: &Path,
+    ) -> Result<Value> {
+        let binding = self.store.binding();
+        let Location::Remote(endpoint) = self.store.location() else {
+            bail!("HTTPS_REQUIRED");
+        };
+        ensure!(endpoint.scheme() == "https", "HTTPS_REQUIRED");
+        let endpoint = endpoint.to_string();
+        // Android uses the same opaque ASCII object names as the desktop.
+        // Only permit base paths with the same unambiguous representation.
+        validate_mobile_endpoint(&endpoint)?;
+        let trusted = self.open_reader(key, point, replica, pin)?;
+        validate_catalog_bounds(&trusted.point.plan, trusted.point.manifest_size()?)?;
+        let online = OnlinePin {
+            schema: ONLINE_PIN_SCHEMA,
+            plugin: binding.plugin.clone(),
+            endpoint,
+            region: if binding.plugin == "s3" {
+                binding.region.clone()
+            } else {
+                String::new()
+            },
+            point: point.into(),
+            header: trusted.point.header_digest()?,
+            manifest: trusted.point.manifest_digest()?,
+        };
+        online.validate()?;
+        let bytes = serde_json::to_vec(&online)?;
+        let parent = output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .canonicalize()?;
+        let output = parent.join(output.file_name().context("INVALID_PATH")?);
+        replicate::separate(&output, &[self.store.as_ref()])?;
+        publish(&output, |file| Ok(file.write_all(&bytes)?))?;
+        Ok(json!({"point":point,"online_pin_schema":ONLINE_PIN_SCHEMA,"trust_code":digest(bytes)}))
+    }
+
     /// Open one immutable point with caller-supplied trust evidence.
     pub fn open_reader(
         &self,
@@ -30,6 +81,29 @@ impl Session {
             point: transfer::open_point(store, key, point, replica, pin)?,
         })
     }
+}
+
+fn validate_mobile_endpoint(endpoint: &str) -> Result<()> {
+    let url = url::Url::parse(endpoint)?;
+    ensure!(
+        url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.port() != Some(0)
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "UNSAFE_ENDPOINT"
+    );
+    let path = url.path();
+    if path != "/" {
+        validate(
+            path.strip_prefix('/')
+                .and_then(|p| p.strip_suffix('/'))
+                .context("INVALID_OBJECT")?,
+        )?;
+    }
+    Ok(())
 }
 
 impl PointReader<'_> {
@@ -94,6 +168,35 @@ impl PointReader<'_> {
                 vault.read_cipher_file_at(obj, whole.path(), offset, len)
             }
             result => result,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_mobile_endpoint;
+
+    #[test]
+    fn mobile_base_must_allow_unambiguous_relative_object_keys() {
+        for addr in [
+            "https://example.org/",
+            "https://example.org:444/bucket/vault_v1/",
+            "https://[::1]:444/bucket/",
+        ] {
+            assert!(validate_mobile_endpoint(addr).is_ok(), "{addr}");
+        }
+        for addr in [
+            "https://example.org//",
+            "https://example.org/bucket//vault/",
+            "https://example.org/bucket/%2F/",
+            "https://example.org/bucket",
+            "https://example.org:0/",
+            "https://u@example.org/",
+            "https://example.org/?obj=x",
+            "https://example.org/#data",
+            "http://127.0.0.1/",
+        ] {
+            assert!(validate_mobile_endpoint(addr).is_err(), "{addr}");
         }
     }
 }

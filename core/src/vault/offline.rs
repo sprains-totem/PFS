@@ -311,7 +311,10 @@ pub struct OfflineSession {
     available_assets: usize,
 }
 
-fn index_point(p: &Point, available: impl Fn(&Object) -> bool) -> Result<(GrantedIndex, usize)> {
+pub(super) fn index_point(
+    p: &Point,
+    available: impl Fn(&Object) -> bool,
+) -> Result<(GrantedIndex, usize)> {
     let mut index = GrantedIndex::default();
     let mut count = 0;
     for e in &p.entries {

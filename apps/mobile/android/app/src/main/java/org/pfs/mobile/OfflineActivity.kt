@@ -26,6 +26,7 @@ import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -35,6 +36,7 @@ import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import org.json.JSONObject
+import java.nio.CharBuffer
 
 class OfflineActivity : Activity() {
     private data class Row(val asset: String, val name: String, val kind: String, val size: Long, val cached: Boolean)
@@ -42,6 +44,11 @@ class OfflineActivity : Activity() {
     private lateinit var cache: OfflineCache
     private val main = Handler(Looper.getMainLooper())
     private var pin: OfflineCache.Pin? = null
+    private var online = false
+    private var endpoint: HttpsPoint.Pin? = null
+    private var client: HttpsPoint? = null
+    private var connecting: HttpsPoint? = null
+    private var login: AlertDialog? = null
     private var job: OfflineCache.Job? = null
     private var pending: Pick? = null
     private var pickerCode: String? = null
@@ -51,6 +58,7 @@ class OfflineActivity : Activity() {
     private var handle = 0L
     private var summary = ""
     private var preview: AlertDialog? = null
+    private var cancelPreview: (() -> Unit)? = null
     private var rows = emptyList<Row>()
     private var start = 0
     private var next: Int? = null
@@ -76,6 +84,7 @@ class OfflineActivity : Activity() {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
+        online = intent.getBooleanExtra(ONLINE, false)
         cache = OfflineCache(applicationContext)
         buildUi()
     }
@@ -107,7 +116,7 @@ class OfflineActivity : Activity() {
             insets
         }
         val header = line(content)
-        header.addView(TextView(this).apply { text = "离线恢复点"; textSize = 22f }, LinearLayout.LayoutParams(0, -2, 2f))
+        header.addView(TextView(this).apply { text = if (online) "云端直读" else "离线恢复点"; textSize = 22f }, LinearLayout.LayoutParams(0, -2, 2f))
         button(header, "关闭") { finish() }
         stateLabel = TextView(this)
         content.addView(stateLabel)
@@ -116,13 +125,13 @@ class OfflineActivity : Activity() {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
         importLine.addView(codeField, LinearLayout.LayoutParams(0, -2, 2f))
-        importButton = button(importLine, "导入并保留") {
+        importButton = button(importLine, if (online) "选择直读描述" else "导入并保留") {
             val code = codeField.text.toString().trim().lowercase(java.util.Locale.ROOT)
             if (!Regex("[0-9a-f]{64}").matches(code)) {
                 status.text = "请输入可信桌面单独给出的 64 位校验码"
             } else {
                 hideKeyboard(codeField)
-                choose(BUNDLE, code)
+                choose(if (online) ENDPOINT else BUNDLE, code)
             }
         }
         val controls = line(content)
@@ -130,10 +139,18 @@ class OfflineActivity : Activity() {
         lock = button(controls, "锁定") {
             invalidateWork()
             busy = false
-            status.text = "已锁定。重新查看需要密钥"
+            status.text = if (online) "已断开。重新连接需要密钥和存储授权" else "已锁定。重新查看需要密钥"
             update()
         }
-        release = button(controls, "释放缓存") { confirmRelease() }
+        release = button(controls, if (online) "清除连接" else "释放缓存") {
+            if (online) {
+                invalidateWork()
+                endpoint = null
+                busy = false
+                status.text = ""
+                update()
+            } else confirmRelease()
+        }
         cancel = button(controls, "取消") {
             val hadJob = job != null
             invalidateWork()
@@ -150,7 +167,7 @@ class OfflineActivity : Activity() {
         })
         query.addView(search, LinearLayout.LayoutParams(0, -2, 2f))
         filter = Spinner(this).apply {
-            contentDescription = "离线文件类型"
+            contentDescription = if (online) "云端文件类型" else "离线文件类型"
             adapter = ArrayAdapter(this@OfflineActivity, android.R.layout.simple_spinner_dropdown_item, kinds)
             onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
                 override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
@@ -199,14 +216,16 @@ class OfflineActivity : Activity() {
         val unlocked = handle != 0L
         stateLabel.text = when {
             unlocked -> summary
+            online && endpoint != null -> "已核验直读描述\n${endpoint?.endpoint}"
+            online -> "请输入桌面校验码，再选择可信直读描述"
             pin != null -> "离线缓存已固定 · 已锁定"
             else -> "从系统文件选择器导入一个加密包"
         }
-        importButton.isEnabled = !busy && pin == null
+        importButton.isEnabled = !busy && !unlocked && (online || pin == null)
         codeField.isEnabled = importButton.isEnabled
-        unlock.isEnabled = !busy && pin != null && !unlocked
+        unlock.isEnabled = !busy && (if (online) endpoint != null else pin != null) && !unlocked
         lock.isEnabled = unlocked
-        release.isEnabled = !busy && pin != null
+        release.isEnabled = !busy && (if (online) endpoint != null else pin != null)
         cancel.isEnabled = job != null
         search.isEnabled = unlocked
         filter.isEnabled = unlocked
@@ -220,15 +239,31 @@ class OfflineActivity : Activity() {
         main.removeCallbacks(searchChanged)
         job?.cancel()
         job = null
+        dismissPreview()
+        login?.dismiss()
+        login = null
+        connecting?.close()
+        connecting = null
+        client?.close()
+        client = null
         val old = handle
         handle = 0L
-        preview?.dismiss()
-        preview = null
-        if (old != 0L) OfflineCore.close(old)
+        if (old != 0L) {
+            if (online) OnlineCore.close(old) else OfflineCore.close(old)
+        }
         summary = ""
         search.text.clear()
         filter.setSelection(0)
         clearPage()
+    }
+
+    private fun dismissPreview() {
+        val dialog = preview
+        val cancel = cancelPreview
+        preview = null
+        cancelPreview = null
+        cancel?.invoke()
+        dialog?.dismiss()
     }
 
     private fun clearPage() {
@@ -257,12 +292,12 @@ class OfflineActivity : Activity() {
     @Deprecated("Android system picker callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, intent: Intent?) {
         super.onActivityResult(requestCode, resultCode, intent)
-        if (requestCode != BUNDLE && requestCode != KEY) return
+        if (requestCode !in setOf(BUNDLE, KEY, ENDPOINT)) return
         val code = pickerCode
         pickerCode = null
         val uri = intent?.data
         if (resultCode != RESULT_OK || uri == null) return
-        if (requestCode == BUNDLE && code == null) {
+        if (requestCode != KEY && code == null) {
             status.text = "导入已中断。请重新输入可信校验码"
             return
         }
@@ -275,6 +310,15 @@ class OfflineActivity : Activity() {
     }
 
     private fun refresh(pick: Pick?, notice: String = "") {
+        if (online) {
+            busy = false
+            status.text = notice
+            update()
+            if (pick != null) {
+                if (pick.kind == ENDPOINT) loadEndpoint(pick) else credentials(pick)
+            }
+            return
+        }
         val current = ++epoch
         busy = true
         status.text = "正在读取离线缓存…"
@@ -359,9 +403,136 @@ class OfflineActivity : Activity() {
         }
     }
 
+    private fun loadEndpoint(pick: Pick) {
+        val current = ++epoch
+        val operation = OfflineCache.Job()
+        job = operation
+        busy = true
+        status.text = "正在核验直读描述…"
+        update()
+        OfflineCache.queue.execute {
+            try {
+                val verified = HttpsPoint.Pin(cache.getPin(pick.uri, operation), checkNotNull(pick.code))
+                operation.check()
+                main.post {
+                    if (!active || epoch != current) return@post
+                    endpoint = verified
+                    job = null
+                    busy = false
+                    status.text = "请核对服务地址，再选择恢复密钥"
+                    update()
+                }
+            } catch (e: Exception) {
+                finishFailure(current, e)
+            } catch (_: LinkageError) {
+                finishFailure(current, IllegalStateException("UNSUPPORTED_SDK_API"))
+            }
+        }
+    }
+
+    private fun credentials(pick: Pick) {
+        val selected = endpoint ?: return
+        val s3 = selected.plugin == "s3"
+        val body = vertical().apply { setPadding(24, 12, 24, 12) }
+        body.addView(TextView(this).apply {
+            text = "${selected.endpoint}\n请使用仅允许读取此路径的存储授权。匿名读取时留空。"
+        })
+        val username = field(if (s3) "访问密钥 ID" else "用户名", 256).apply {
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        val password = field(if (s3) "访问密钥" else "密码", 1024).apply {
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val fallback = CheckBox(this).apply { text = "区间读取不可用时，允许本次连接整件下载，累计最多 8 MiB" }
+        val issue = TextView(this).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        body.addView(username)
+        body.addView(password)
+        body.addView(fallback)
+        body.addView(issue)
+        val dialog = AlertDialog.Builder(this).setTitle("存储授权")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setNegativeButton("取消", null).setPositiveButton("连接", null).create()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        login = dialog
+        dialog.setOnDismissListener {
+            password.text.clear()
+            username.text.clear()
+            if (login === dialog) login = null
+        }
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val chars = CharArray(password.length())
+            password.text.getChars(0, chars.size, chars, 0)
+            val input = try { Charsets.UTF_8.encode(CharBuffer.wrap(chars)) } finally { chars.fill('\u0000') }
+            val secret = ByteArray(input.remaining())
+            input.get(secret)
+            if (input.hasArray()) input.array().fill(0)
+            val connection = try {
+                HttpsPoint(selected, username.text.toString(), secret, if (fallback.isChecked) HttpsPoint.WHOLE_MAX else 0)
+            } catch (e: Exception) {
+                issue.text = errorText(e)
+                return@setOnClickListener
+            } finally {
+                secret.fill(0)
+            }
+            password.text.clear()
+            hideKeyboard(password)
+            dialog.dismiss()
+            connect(pick.uri, connection)
+        }
+    }
+
+    private fun connect(keyUri: Uri, connection: HttpsPoint) {
+        val current = ++epoch
+        val operation = OfflineCache.Job()
+        job = operation
+        connecting = connection
+        busy = true
+        status.text = "正在验证 HTTPS 恢复点并解锁目录…"
+        update()
+        OfflineCache.queue.execute {
+            var opened = 0L
+            var handedOff = false
+            try {
+                val key = cache.getKey(keyUri, operation)
+                try { opened = connection.open(key) } finally { key.fill(0) }
+                operation.check()
+                val data = JSONObject(OnlineCore.summary(opened))
+                val caption = "恢复点 ${data.getString("point").take(8)} · ${data.getInt("assets")} 个文件 · 云端直读"
+                val received = opened
+                handedOff = main.post {
+                    if (!active || epoch != current) {
+                        connection.close()
+                        OnlineCore.close(received)
+                        return@post
+                    }
+                    connecting = null
+                    client = connection
+                    handle = received
+                    summary = caption
+                    busy = false
+                    job = null
+                    update()
+                    page(0)
+                }
+            } catch (e: Exception) {
+                finishFailure(current, e)
+            } catch (_: LinkageError) {
+                finishFailure(current, IllegalStateException("UNSUPPORTED_SDK_API"))
+            } finally {
+                if (!handedOff) {
+                    connection.close()
+                    if (opened != 0L) OnlineCore.close(opened)
+                }
+            }
+        }
+    }
+
     private fun finishFailure(current: Long, e: Exception) {
         main.post {
             if (!active || epoch != current) return@post
+            connecting?.close()
+            connecting = null
             busy = false
             job = null
             status.text = errorText(e)
@@ -379,9 +550,24 @@ class OfflineActivity : Activity() {
             "OFFLINE_ALREADY_PINNED" -> "已有固定缓存。请先明确释放旧包"
             "INVALID_RECOVERY_KEY", "WRONG_RECOVERY_KEY" -> "恢复密钥格式不正确，或不属于此库"
             "OFFLINE_CONTENT_MISSING" -> "这个文件未缓存，离线不可读"
+            "ONLINE_PIN_MISMATCH" -> "校验码不匹配。未采用此描述"
+            "INVALID_ONLINE_PIN", "UNSAFE_ENDPOINT" -> "直读描述格式错误，或存储地址不符合 HTTPS 安全要求"
+            "ONLINE_DESCRIPTOR_LIMIT", "BODY_TOO_LARGE" -> "云端响应超出读取上限"
+            "ONLINE_PIN_CHANGED" -> "远端恢复点与可信描述不匹配。请重新核对"
+            "INVALID_CREDENTIAL" -> "授权格式不正确。匿名读取时两项都留空"
+            "PERMISSION_REQUIRED" -> "存储服务拒绝访问。请检查读取权限"
+            "NOT_FOUND" -> "存储服务中没有所需的对象"
+            "RANGE_UNSUPPORTED", "RANGE_VERSION_UNAVAILABLE" -> "服务未提供可验证的区间读取"
+            "WHOLE_OBJECT_LIMIT" -> "整件下载超出本次连接的 8 MiB 上限"
+            "HTTPS_UNTRUSTED" -> "无法验证 HTTPS 证书或安全连接"
+            "UNSAFE_REDIRECT" -> "已拒绝服务重定向。请使用服务的直接 HTTPS 地址"
+            "RETRY_LATER", "RATE_LIMITED" -> "存储服务暂不可达或超时。请检查网络后重试"
+            "VERSION_CHANGED", "PRECONDITION_FAILED", "INVALID_RANGE_RESPONSE", "INVALID_LENGTH", "SHORT_READ", "INVALID_RESPONSE" ->
+                "云端响应与预期不符。请核对恢复点和存储服务"
             "UNSUPPORTED_SDK_API" -> "此安装包的核心版本不兼容"
             "GRANT_SCOPE_TOO_LARGE", "INVALID_GRANTED_ITEM" -> "恢复点文件名或数量超出预览上限"
-            "INTEGRITY_FAILED", "STALE_PLAN", "INVALID_HEADER", "MANIFEST_AUTH_FAILED" -> "完整性检查失败。请重新导出可信包"
+            "INTEGRITY_FAILED", "STALE_PLAN", "INVALID_HEADER", "INVALID_VAULT_HEADER", "MANIFEST_AUTH_FAILED" ->
+                "完整性检查失败。请重新核对可信恢复点"
             else -> "无法完成操作。请检查文件、空间和权限"
         }
     }
@@ -407,7 +593,10 @@ class OfflineActivity : Activity() {
         update()
         OfflineCache.queue.execute {
             try {
-                val data = JSONObject(OfflineCore.page(session, text, kind, offset, PAGE))
+                val data = JSONObject(
+                    if (online) OnlineCore.page(session, text, kind, offset, PAGE)
+                    else OfflineCore.page(session, text, kind, offset, PAGE)
+                )
                 val items = data.getJSONArray("items")
                 val page = List(items.length()) { i ->
                     val row = items.getJSONObject(i)
@@ -420,10 +609,11 @@ class OfflineActivity : Activity() {
                     next = if (data.isNull("next")) null else data.getInt("next")
                     start = offset
                     list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, rows.map {
-                        val availability = if (it.cached) "已缓存" else "未缓存"
+                        val availability = if (online) "云端" else if (it.cached) "已缓存" else "未缓存"
                         "${it.name}\n${it.kind} · $availability · ${Formatter.formatShortFileSize(this, it.size)}"
                     })
-                    status.text = if (rows.isEmpty()) "没有匹配项" else "第 ${start + 1}–${start + rows.size} 项 · 离线只读"
+                    val mode = if (online) "HTTPS 只读" else "离线只读"
+                    status.text = if (rows.isEmpty()) "没有匹配项" else "第 ${start + 1}–${start + rows.size} 项 · $mode"
                     pageLoading = false
                     update()
                 }
@@ -460,42 +650,61 @@ class OfflineActivity : Activity() {
     }
 
     private fun showFile(row: Row) {
-        if (!row.cached) {
+        if (!online && !row.cached) {
             status.text = "这个文件未缓存，离线不可读"
             return
         }
         val session = handle
         if (session == 0L) return
         val ext = row.name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+        val media = row.kind == "视频" || row.kind == "音频"
+        val inline = ext in setOf("txt", "md", "csv", "log") || row.kind == "图片"
+        if (!media && !inline) {
+            status.text = "该格式暂无应用内预览。可从桌面恢复工具另存"
+            return
+        }
+        val remote = if (online) {
+            try { checkNotNull(client).file(session, row.asset) } catch (e: Exception) {
+                status.text = errorText(e)
+                return
+            }
+        } else null
+        val read: (Long, Int) -> ByteArray = if (remote != null) remote::read
+            else { off, len -> OfflineCore.read(session, row.asset, off, len) }
         when {
-            row.kind == "视频" || row.kind == "音频" -> showMedia(row, session)
-            ext in setOf("txt", "md", "csv", "log") || row.kind == "图片" -> showInline(row, session, row.kind == "图片")
-            else -> status.text = "该格式暂无应用内预览。可从桌面恢复工具另存"
+            media -> showMedia(row, session, read, remote)
+            inline -> showInline(row, session, row.kind == "图片", read, remote)
         }
     }
 
-    private fun dialog(row: Row, content: View): AlertDialog {
+    private fun dialog(row: Row, content: View, cancel: () -> Unit): AlertDialog {
+        dismissPreview()
         val dialog = AlertDialog.Builder(this).setTitle(row.name)
             .setView(content).setNegativeButton("关闭", null).create()
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.setOnDismissListener {
+            cancel()
+            if (preview === dialog) {
+                preview = null
+                cancelPreview = null
+            }
+        }
         preview = dialog
+        cancelPreview = cancel
         dialog.show()
         return dialog
     }
 
-    private fun showInline(row: Row, session: Long, image: Boolean) {
+    private fun showInline(row: Row, session: Long, image: Boolean,
+                           read: (Long, Int) -> ByteArray, remote: HttpsPoint.RemoteFile?) {
         val body = vertical()
         val label = TextView(this).apply { text = "正在验证并读取…"; setPadding(16, 8, 16, 8) }
-        val picture = ImageView(this).apply { adjustViewBounds = true; contentDescription = "离线图片预览" }
+        val picture = ImageView(this).apply { adjustViewBounds = true; contentDescription = if (online) "云端图片预览" else "离线图片预览" }
         body.addView(label)
         if (image) body.addView(picture)
-        val dialog = dialog(row, ScrollView(this).apply { addView(body) })
-        var bitmap: Bitmap? = null
-        dialog.setOnDismissListener {
-            if (preview === dialog) preview = null
+        val dialog = dialog(row, ScrollView(this).apply { addView(body) }) {
+            remote?.close()
             picture.setImageDrawable(null)
-            // The decoder and UI may still be drawing previously supplied pixels.
-            bitmap = null
             label.text = ""
         }
         OfflineCache.queue.execute {
@@ -504,7 +713,7 @@ class OfflineActivity : Activity() {
             var error: String? = null
             try {
                 if (image) {
-                    OfflineMedia(session, row.asset, row.size).use { source ->
+                    OfflineMedia(row.size, read).use { source ->
                         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                         BitmapFactory.decodeStream(source.stream(), null, bounds)
                         check(bounds.outWidth > 0 && bounds.outHeight > 0) { "INVALID_IMAGE" }
@@ -517,11 +726,14 @@ class OfflineActivity : Activity() {
                             ?: error("INVALID_IMAGE")
                     }
                 } else {
-                    val bytes = OfflineCore.read(session, row.asset, 0, TEXT_LIMIT)
+                    val bytes = read(0, TEXT_LIMIT)
                     try { content = bytes.toString(Charsets.UTF_8) } finally { bytes.fill(0) }
                 }
             } catch (e: Exception) {
-                error = if (e.message == "INVALID_IMAGE") "无法预览此图片" else errorText(e)
+                val failure = (e.cause as? Exception) ?: e
+                error = if (failure.message == "INVALID_IMAGE") "无法预览此图片" else errorText(failure)
+            } finally {
+                remote?.close()
             }
             main.post {
                 if (preview !== dialog || !active || handle != session) {
@@ -530,9 +742,8 @@ class OfflineActivity : Activity() {
                 }
                 if (error != null) label.text = error
                 else if (image) {
-                    bitmap = decoded
-                    picture.setImageBitmap(bitmap)
-                    label.text = "已缓存 · 只读预览"
+                    picture.setImageBitmap(decoded)
+                    label.text = if (online) "云端 · 只读预览" else "已缓存 · 只读预览"
                 } else {
                     label.text = (content ?: "") + if (row.size > TEXT_LIMIT) "\n\n仅显示前 32 KiB" else ""
                 }
@@ -540,7 +751,8 @@ class OfflineActivity : Activity() {
         }
     }
 
-    private fun showMedia(row: Row, session: Long) {
+    private fun showMedia(row: Row, session: Long,
+                          read: (Long, Int) -> ByteArray, remote: HttpsPoint.RemoteFile?) {
         val body = vertical()
         val label = TextView(this).apply { text = "正在准备播放器…" }
         val positionLabel = TextView(this).apply { visibility = View.GONE }
@@ -552,12 +764,30 @@ class OfflineActivity : Activity() {
         val controls = line(body)
         var ready = false
         var failed = false
-        val source = OfflineMedia(session, row.asset, row.size)
+        val source = OfflineMedia(row.size, read)
         val player = MediaPlayer()
+        var ticker: Runnable? = null
+        fun stopMedia() {
+            if (failed) return
+            failed = true
+            ready = false
+            source.cancel()
+            remote?.close()
+            ticker?.let(main::removeCallbacks)
+            mediaCleanup.execute {
+                try { player.release() } finally { source.close() }
+            }
+        }
+        fun showMediaError() {
+            label.text = source.failure?.let(::errorText)
+                ?: "无法播放此媒体。请检查文件格式和完整性"
+            positionLabel.visibility = View.GONE
+            seeker.isEnabled = false
+        }
         val play = button(controls, "播放") {
             runCatching {
                 if (player.isPlaying) player.pause() else player.start()
-            }.onFailure { status.text = "此媒体无法播放" }
+            }.onFailure { stopMedia(); showMediaError() }
         }.apply { isEnabled = false }
         body.addView(label)
         if (row.kind == "视频") {
@@ -571,8 +801,8 @@ class OfflineActivity : Activity() {
         }
         body.addView(seeker)
         body.addView(positionLabel)
-        val dialog = dialog(row, body)
-        val ticker = object : Runnable {
+        val dialog = dialog(row, body, ::stopMedia)
+        val updatePosition = object : Runnable {
             override fun run() {
                 if (!ready || failed || preview !== dialog || handle != session) return
                 runCatching {
@@ -587,21 +817,12 @@ class OfflineActivity : Activity() {
                 main.postDelayed(this, 250)
             }
         }
+        ticker = updatePosition
         fun failMedia() {
-            failed = true
-            ready = false
-            seeker.isEnabled = false
+            if (failed) return
+            stopMedia()
             play.isEnabled = false
-            source.close()
-            label.text = "无法播放此媒体。可能是格式不支持或缓存校验失败"
-            positionLabel.visibility = View.GONE
-        }
-        dialog.setOnDismissListener {
-            failed = true
-            main.removeCallbacks(ticker)
-            runCatching { player.release() }
-            source.close()
-            if (preview === dialog) preview = null
+            showMediaError()
         }
         seeker.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(view: SeekBar, progress: Int, fromUser: Boolean) {}
@@ -620,8 +841,8 @@ class OfflineActivity : Activity() {
                 play.isEnabled = true
                 seeker.isEnabled = it.duration > 0
                 positionLabel.visibility = if (it.duration > 0) View.VISIBLE else View.GONE
-                label.text = "已缓存 · 可播放"
-                main.post(ticker)
+                label.text = if (online) "云端 · 可播放" else "已缓存 · 可播放"
+                main.post(updatePosition)
             }
             player.setDataSource(source)
             player.prepareAsync()
@@ -631,9 +852,12 @@ class OfflineActivity : Activity() {
     }
 
     companion object {
+        const val ONLINE = "pfs.HTTPS_POINT"
         private const val BUNDLE = 201
         private const val KEY = 202
+        private const val ENDPOINT = 203
         private const val PAGE = 30
         private const val TEXT_LIMIT = 32 * 1024
+        private val mediaCleanup = java.util.concurrent.Executors.newCachedThreadPool()
     }
 }
