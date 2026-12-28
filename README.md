@@ -40,7 +40,7 @@ target/release/pfs archive-resume RULE_UUID
 target/release/pfs archive-run
 ```
 
-用 `--home DIR` 选用独立目录册。预览 10 分钟有效，目录册变化后需重新预览。重复提交返回原回执。Worker 执行单轮扫描及已启用的增量归档，独占同一目录册的写锁。各工具的能力、格式版本及错误约定见[独立宿主与兼容性](docs/hosts.md)。
+用 `--home DIR` 选用独立目录册。预览 10 分钟有效，目录册变化后需重新预览。重复提交返回原回执。Worker 可执行单轮扫描及已启用的增量归档，独占同一目录册的锁。也可按固定计划[复制和独立核验加密副本](docs/worker.md)。各工具的能力、格式版本及错误约定见[独立宿主与兼容性](docs/hosts.md)。
 
 ## 验证
 
@@ -73,8 +73,10 @@ target/release/pfs-restore --vault /path/to/empty-vault --key /separate/location
 
 ## Android
 
-Android 调试包支持按系统授权只读浏览文件夹、照片与视频。也可固定一个经过核验的加密恢复点，在飞行模式下搜索和预览已缓存文件。Android 与恢复 CLI 均可独立构建。见 [Android 安装、离线恢复点和回归记录](docs/android.md)。
+Android 调试包支持按系统授权只读浏览文件夹、照片与视频。可通过 HTTPS 直读 S3 兼容或 WebDAV 上的固定恢复点，也可导入一个经过核验的加密包，在飞行模式下搜索和预览。Android 与恢复 CLI 均可独立构建。见 [Android 安装、直读与离线回归](docs/android.md)。
 
 ## 跨设备目录日志预览
 
 通过命令行在独立样本目录中演练离线排队、版本冲突、加密传输和手动交接。预览不改动本地原件或桌面目录册。见[同步预览操作与验证](docs/sync-preview.md)。
+
+各里程碑的实现、实测和缺口见 [TDD v2.5 验收记录](docs/acceptance.md)。

@@ -873,6 +873,7 @@ dependencies = [
  "anyhow",
  "clap",
  "pfs-core",
+ "pfs-storage",
  "serde_json",
 ]
 

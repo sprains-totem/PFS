@@ -6,6 +6,7 @@ license = "MIT"
 
 [dependencies]
 pfs-core = { workspace = true, features = ["catalog"] }
+pfs-storage = { path = "../../storage" }
 anyhow.workspace = true
 serde_json.workspace = true
 clap.workspace = true

@@ -413,6 +413,8 @@ impl Session {
         plan: &ReplicaPlan,
         state: &Path,
     ) -> Result<Value> {
+        // Check both authorized scopes before even reading role markers.
+        plan.check_stores(self.store.as_ref(), destination.store.as_ref())?;
         role::require_unmanaged(destination.store.as_ref())?;
         self.copy_replica_inner(destination, key, plan, state, false)
     }
