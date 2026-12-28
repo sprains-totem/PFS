@@ -18,6 +18,24 @@ impl Response {
             .filter_map(|l| l.split_once(':'))
             .find_map(|(key, v)| key.eq_ignore_ascii_case(k).then_some(v.trim()))
     }
+    fn unique(&self, k: &str) -> Result<Option<&str>> {
+        let mut values = self
+            .headers
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .filter_map(|(name, value)| name.eq_ignore_ascii_case(k).then_some(value.trim()));
+        let value = values.next();
+        ensure!(values.next().is_none(), "INVALID_RESPONSE");
+        Ok(value)
+    }
+}
+fn strong_etag(value: &str) -> bool {
+    value.len() >= 2
+        && value.starts_with('"')
+        && value.ends_with('"')
+        && value.as_bytes()[1..value.len() - 1]
+            .iter()
+            .all(|&b| b == 0x21 || (0x23..=0x7e).contains(&b))
 }
 impl Remote {
     pub fn open(binding: &Binding, credentials: Option<&str>) -> Result<Self> {
@@ -132,21 +150,41 @@ impl Remote {
         cmd.env_remove("PFS_STORAGE_AUTH")
             .env_remove("PFS_STORAGE_DEST_AUTH")
             .stdin(Stdio::piped())
-            .stdout(Stdio::from(output.try_clone()?))
+            .stdout(if method == "HEAD" {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .stderr(Stdio::null());
         let mut child = cmd.spawn()?;
-        if let Some(c) = &self.credentials {
-            let escaped = c.replace('\\', "\\\\").replace('"', "\\\"");
-            writeln!(
-                child.stdin.as_mut().context("AUTH_UNAVAILABLE")?,
-                "user = \"{escaped}\""
-            )?;
+        let body = (|| -> Result<bool> {
+            if let Some(c) = &self.credentials {
+                let escaped = c.replace('\\', "\\\\").replace('"', "\\\"");
+                writeln!(
+                    child.stdin.as_mut().context("AUTH_UNAVAILABLE")?,
+                    "user = \"{escaped}\""
+                )?;
+            }
+            drop(child.stdin.take());
+            if let Some(mut stdout) = child.stdout.take() {
+                // curl versions before 8.4 can exceed max-filesize on chunked
+                // responses. Count independently and never spill beyond the cap.
+                let written = std::io::copy(&mut (&mut stdout).take(max_body), &mut &*output)?;
+                if written == max_body {
+                    let mut extra = [0];
+                    return Ok(stdout.read(&mut extra)? != 0);
+                }
+            }
+            Ok(false)
+        })();
+        if !matches!(body, Ok(false)) {
+            let _ = child.kill();
         }
-        drop(child.stdin.take());
         let status = child.wait()?;
         let writes = matches!(method, "PUT" | "POST" | "DELETE");
+        let too_large = body? || status.code() == Some(63);
         ensure!(
-            status.success(),
+            status.success() || too_large,
             if writes {
                 "WRITE_UNKNOWN"
             } else {
@@ -166,6 +204,8 @@ impl Remote {
             .and_then(|s| s.parse::<u16>().ok())
             .context("INVALID_RESPONSE")?;
         match status {
+            206 if too_large => bail!("INVALID_RANGE_RESPONSE"),
+            200..=299 if too_large => bail!("BODY_TOO_LARGE"),
             200..=299 => Ok(Response {
                 status,
                 headers: headers.to_owned(),
@@ -173,6 +213,7 @@ impl Remote {
             401 | 403 => bail!("PERMISSION_REQUIRED"),
             404 => bail!("NOT_FOUND"),
             412 => bail!("PRECONDITION_FAILED"),
+            416 => bail!("INVALID_RANGE_RESPONSE"),
             409 if writes => bail!("WRITE_UNKNOWN"),
             429 => bail!("RATE_LIMITED"),
             507 => bail!("QUOTA"),
@@ -339,13 +380,14 @@ impl Store for Remote {
         ensure!(resp.status == 200, "INVALID_STAT");
         Ok(Stat {
             size: resp
-                .header("content-length")
+                .unique("content-length")?
                 .context("UNKNOWN_LENGTH")?
                 .parse()?,
             etag: resp
-                .header("etag")
-                .filter(|v| v.len() >= 2 && v.starts_with('"') && v.ends_with('"'))
+                .unique("etag")?
+                .filter(|v| strong_etag(v))
                 .map(str::to_string),
+            stamp: None,
         })
     }
     fn list_page(&self, prefix: &str, cursor: Option<&str>, limit: usize) -> Result<Page> {
@@ -360,46 +402,69 @@ impl Store for Remote {
             self.list_dav(prefix, cursor, limit)
         }
     }
-    fn read(&self, key: &str, sink: &mut File, range: Option<(u64, u64)>) -> Result<()> {
-        let stat = self.stat(key)?;
+    fn read_pinned(
+        &self,
+        key: &str,
+        sink: &mut File,
+        stat: &Stat,
+        range: Option<(u64, u64)>,
+    ) -> Result<()> {
         let size = stat.size;
         let mut scratch = tempfile::tempfile()?;
-        let mut headers = vec![];
+        let mut headers = vec!["Cache-Control: no-cache".into()];
         if let Some(tag) = &stat.etag {
             headers.push(format!("If-Match: {tag}"));
         }
         if let Some((off, len)) = range {
+            ensure!(stat.etag.is_some(), "RANGE_VERSION_UNAVAILABLE");
             ensure!(off <= size && len <= size - off, "INVALID_RANGE");
             if len == 0 {
                 return Ok(());
             }
             headers.push(format!("Range: bytes={off}-{}", off + len - 1));
         }
-        let response = self.call(
-            &self.target(key)?,
-            "GET",
-            &headers,
-            None,
-            &scratch,
-            range.map_or(size, |(_, len)| len),
-        )?;
+        let response = self
+            .call(
+                &self.target(key)?,
+                "GET",
+                &headers,
+                None,
+                &scratch,
+                range.map_or(size, |(_, len)| len),
+            )
+            .map_err(|e| {
+                if range.is_some() && e.to_string() == "BODY_TOO_LARGE" {
+                    anyhow::anyhow!("RANGE_UNSUPPORTED")
+                } else {
+                    e
+                }
+            })?;
         if let Some(tag) = &stat.etag {
             ensure!(
-                response.header("etag") == Some(tag.as_str()),
+                response.unique("etag")? == Some(tag.as_str()),
                 "VERSION_CHANGED"
             );
         }
+        ensure!(
+            response
+                .unique("content-encoding")?
+                .is_none_or(|v| v.eq_ignore_ascii_case("identity")),
+            "INVALID_RESPONSE"
+        );
         if let Some((off, len)) = range {
+            ensure!(response.status != 200, "RANGE_UNSUPPORTED");
             let expected = format!("bytes {off}-{}/{size}", off + len - 1);
             ensure!(
                 response.status == 206
-                    && response.header("content-range") == Some(expected.as_str())
+                    && response.unique("content-range")? == Some(expected.as_str())
                     && scratch.metadata()?.len() == len,
-                "RANGE_UNSUPPORTED"
+                "INVALID_RANGE_RESPONSE"
             );
         } else {
             ensure!(
-                response.status == 200 && scratch.metadata()?.len() == size,
+                response.status == 200
+                    && response.unique("content-range")?.is_none()
+                    && scratch.metadata()?.len() == size,
                 "SHORT_READ"
             );
         }

@@ -77,6 +77,55 @@ pub(super) struct PreparedPoint {
     pub(super) manifest_hash: String,
 }
 
+pub(super) struct TrustedPoint {
+    pub(super) vault: Vault,
+    pub(super) plan: Point,
+    header: tempfile::NamedTempFile,
+    manifest: tempfile::NamedTempFile,
+}
+
+pub(super) fn open_point(
+    store: &dyn Store,
+    key: &Path,
+    point: &str,
+    expected: Option<&ReplicaPlan>,
+    pin: Option<&RecoveryPin>,
+) -> Result<TrustedPoint> {
+    ensure!(pfs_core::vault::canonical_id(point), "INVALID_ID");
+    let replica = replicate::require_readable(store)?;
+    if let Some(expected) = expected {
+        ensure!(replica.as_ref() == Some(expected), "REPLICA_PLAN_CHANGED");
+    }
+    if let Some(pin) = pin {
+        pin.check_store(store, point)?;
+    } else if let Some(plan) = &replica {
+        plan.point_digest(point)?;
+    } else {
+        ensure!(
+            !exists(store, pfs_core::vault::PUBLISH_OWNER)?,
+            "RECOVERY_PIN_REQUIRED"
+        );
+    }
+    let header = download(store, HEADER, 4096)?;
+    let manifest = download(store, &format!("{POINTS}{point}.bin"), MANIFEST_MAX)?;
+    if let Some(pin) = pin {
+        pin.check_bytes(header.path(), manifest.path())?;
+    } else {
+        replicate::check_read_pin(replica.as_ref(), point, header.path(), manifest.path())?;
+    }
+    let staged = tempfile::tempdir()?;
+    let anchored = staged.path().canonicalize()?;
+    fs::copy(header.path(), anchored.join(HEADER))?;
+    let vault = Vault::open(&anchored, key)?;
+    let plan = vault.inspect_cipher_manifest(point, manifest.path())?;
+    Ok(TrustedPoint {
+        vault,
+        plan,
+        header,
+        manifest,
+    })
+}
+
 impl PreparedPoint {
     pub(super) fn open(root: &Path, key: &Path, point: &str) -> Result<Self> {
         let root = root.canonicalize()?;
@@ -290,48 +339,19 @@ impl Session {
         );
         let store = self.store.as_ref();
         replicate::separate(&root, &[store])?;
-        let replica = super::replicate::require_readable(store)?;
-        if let Some(expected) = expected {
-            ensure!(replica.as_ref() == Some(expected), "REPLICA_PLAN_CHANGED");
-        }
-        if let Some(pin) = pin {
-            pin.check_store(store, point)?;
-        } else if replica.is_none() {
-            ensure!(
-                !exists(store, pfs_core::vault::PUBLISH_OWNER)?,
-                "RECOVERY_PIN_REQUIRED"
-            );
-        }
         ensure!(
             !safe_child(&root, Path::new(REPLICA_INTENT))?.try_exists()?
                 && !safe_child(&root, Path::new(REPLICA_COMPLETE))?.try_exists()?
                 && !safe_child(&root, Path::new(pfs_core::vault::PUBLISH_OWNER))?.try_exists()?,
             "READ_ONLY_REPLICA"
         );
-        if pin.is_none()
-            && let Some(plan) = &replica
-        {
-            plan.point_digest(point)?;
-        }
+        let TrustedPoint {
+            vault,
+            plan,
+            header,
+            manifest,
+        } = open_point(store, key, point, expected, pin)?;
         let manifest_key = format!("{POINTS}{point}.bin");
-        validate(&manifest_key)?;
-        let header = download(store, HEADER, 4096)?;
-        let staged = tempfile::tempdir()?;
-        let anchored = staged.path().canonicalize()?;
-        fs::copy(header.path(), anchored.join(HEADER))?;
-        let vault = Vault::open(&anchored, key)?;
-        let manifest = download(store, &manifest_key, MANIFEST_MAX)?;
-        if let Some(pin) = pin {
-            pin.check_bytes(header.path(), manifest.path())?;
-        } else {
-            super::replicate::check_read_pin(
-                replica.as_ref(),
-                point,
-                header.path(),
-                manifest.path(),
-            )?;
-        }
-        let plan = vault.inspect_cipher_manifest(point, manifest.path())?;
         let fixed_header = safe_child(&root, Path::new(HEADER))?;
         let mut entries = fs::read_dir(&root)?;
         if !fixed_header.try_exists()? {
@@ -397,11 +417,14 @@ fn freeze(root: &Path, name: &str, max: u64) -> Result<tempfile::NamedTempFile> 
     Ok(tmp)
 }
 pub(super) fn download(store: &dyn Store, key: &str, max: u64) -> Result<tempfile::NamedTempFile> {
-    let size = store.stat(key)?.size;
-    ensure!(size <= max, "INVALID_LENGTH");
+    let observed = store.stat(key)?;
+    ensure!(observed.size <= max, "INVALID_LENGTH");
     let mut tmp = scratch()?;
-    store.read(key, tmp.as_file_mut(), None)?;
-    ensure!(tmp.as_file().metadata()?.len() == size, "SHORT_READ");
+    store.read_pinned(key, tmp.as_file_mut(), &observed, None)?;
+    ensure!(
+        tmp.as_file().metadata()?.len() == observed.size,
+        "SHORT_READ"
+    );
     Ok(tmp)
 }
 pub(super) fn scratch() -> Result<tempfile::NamedTempFile> {

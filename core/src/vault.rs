@@ -16,6 +16,9 @@ use std::{
 use zeroize::Zeroizing;
 
 const BLOCK: u64 = 65536;
+const OBJECT_HEADER: u64 = 32;
+const BLOCK_TAG: u64 = 16;
+pub const MAX_READ_BYTES: usize = 16 * 1024 * 1024;
 pub const PUBLISH_OWNER: &str = "pfs.publish-owner.json";
 const MAGIC: &[u8; 8] = b"RCLONE\0\0";
 mod replica;
@@ -45,7 +48,7 @@ fn nonce_at(first: &[u8; 24], index: u64) -> Nonce {
     n.into()
 }
 fn cipher_size(size: u64) -> Result<u64> {
-    size.checked_add(32 + 16 * size.div_ceil(BLOCK))
+    size.checked_add(OBJECT_HEADER + BLOCK_TAG * size.div_ceil(BLOCK))
         .context("SIZE_OVERFLOW")
 }
 #[derive(Serialize, Deserialize)]
@@ -294,17 +297,28 @@ impl Vault {
         self.verify_object(&obj, &mut std::io::sink())?;
         Ok(obj)
     }
-    fn open_object_at(obj: &Object, path: &Path) -> Result<(File, [u8; 32])> {
-        let stamp = Stamp::at(path)?;
+    fn check_length(obj: &Object, actual: u64) -> Result<()> {
         ensure!(
-            stamp.size == obj.cipher_size && stamp.size == cipher_size(obj.size)?,
+            actual == obj.cipher_size && actual == cipher_size(obj.size)?,
             "INVALID_LENGTH"
         );
+        Ok(())
+    }
+    fn check_header(obj: &Object, h: &[u8]) -> Result<()> {
+        ensure!(
+            h.len() == OBJECT_HEADER as usize && &h[..8] == MAGIC && h[8..] == obj.nonce,
+            "INVALID_HEADER"
+        );
+        Ok(())
+    }
+    fn open_object_at(obj: &Object, path: &Path) -> Result<(File, [u8; 32], Stamp)> {
+        let stamp = Stamp::at(path)?;
+        Self::check_length(obj, stamp.size)?;
         let mut file = stamp.open(path)?;
-        let mut h = [0; 32];
+        let mut h = [0; OBJECT_HEADER as usize];
         file.read_exact(&mut h)?;
-        ensure!(&h[..8] == MAGIC && h[8..] == obj.nonce, "INVALID_HEADER");
-        Ok((file, h))
+        Self::check_header(obj, &h)?;
+        Ok((file, h, stamp))
     }
     fn decrypt_block(&self, obj: &Object, index: u64, block: &[u8]) -> Result<Vec<u8>> {
         self.content
@@ -312,25 +326,80 @@ impl Vault {
             .map_err(|_| anyhow::anyhow!("INTEGRITY_FAILED"))
     }
     pub fn read_at(&self, obj: &Object, offset: u64, len: usize) -> Result<Vec<u8>> {
-        ensure!(len <= 16 * 1024 * 1024, "REQUEST_TOO_LARGE");
-        let (mut f, _) = Self::open_object_at(obj, &self.object_path(&obj.generation)?)?;
+        self.read_cipher_file_at(obj, &self.object_path(&obj.generation)?, offset, len)
+    }
+    pub fn read_cipher_file_at(
+        &self,
+        obj: &Object,
+        path: &Path,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<u8>> {
+        let stamp = Stamp::at(path)?;
+        let mut f = stamp.open(path)?;
+        let mut result =
+            Zeroizing::new(
+                self.read_cipher_range(obj, stamp.size, offset, len, |off, buf| {
+                    f.seek(SeekFrom::Start(off))?;
+                    f.read_exact(buf)?;
+                    Ok(())
+                })?,
+            );
+        stamp.check(path, &f)?;
+        Ok(std::mem::take(&mut *result))
+    }
+
+    /// Read bytes for an object resolved from an authenticated point. The caller
+    /// must pin the same generation and observed total on every transport read.
+    /// No plaintext leaves this method until every requested block authenticates.
+    pub fn read_cipher_range(
+        &self,
+        obj: &Object,
+        observed_size: u64,
+        offset: u64,
+        len: usize,
+        mut read: impl FnMut(u64, &mut [u8]) -> Result<()>,
+    ) -> Result<Vec<u8>> {
+        ensure!(len <= MAX_READ_BYTES, "REQUEST_TOO_LARGE");
+        Self::check_length(obj, observed_size)?;
+        let mut header = [0; OBJECT_HEADER as usize];
         if offset >= obj.size || len == 0 {
+            read(0, &mut header)?;
+            Self::check_header(obj, &header)?;
             return Ok(Vec::new());
         }
         let end = offset + (obj.size - offset).min(len as u64);
-        let mut result = Vec::with_capacity((end - offset) as usize);
-        let mut buf = vec![0; (BLOCK + 16) as usize];
-        f.seek(SeekFrom::Start(32 + (offset / BLOCK) * (BLOCK + 16)))?;
-        for index in offset / BLOCK..end.div_ceil(BLOCK) {
+        let first = offset / BLOCK;
+        let after = end.div_ceil(BLOCK);
+        let block_start = |i| OBJECT_HEADER + i * (BLOCK + BLOCK_TAG);
+        let cipher_end = if after == obj.size.div_ceil(BLOCK) {
+            obj.cipher_size
+        } else {
+            block_start(after)
+        };
+        let cipher_start = if first == 0 { 0 } else { block_start(first) };
+        let mut cipher = vec![0; (cipher_end - cipher_start) as usize];
+        if first == 0 {
+            // Coalesce the header and authentication blocks into one request.
+            read(0, &mut cipher)?;
+            Self::check_header(obj, &cipher[..OBJECT_HEADER as usize])?;
+        } else {
+            read(0, &mut header)?;
+            Self::check_header(obj, &header)?;
+            read(cipher_start, &mut cipher)?;
+        }
+        let mut result = Zeroizing::new(Vec::with_capacity((end - offset) as usize));
+        for index in first..after {
             let start = index * BLOCK;
-            let count = (obj.size - start).min(BLOCK) as usize + 16;
-            f.read_exact(&mut buf[..count])?;
-            let bytes = self.decrypt_block(obj, index, &buf[..count])?;
+            let count = ((obj.size - start).min(BLOCK) + BLOCK_TAG) as usize;
+            let pos = (block_start(index) - cipher_start) as usize;
+            let bytes =
+                Zeroizing::new(self.decrypt_block(obj, index, &cipher[pos..pos + count])?);
             result.extend_from_slice(
                 &bytes[offset.saturating_sub(start) as usize..(end - start).min(BLOCK) as usize],
             );
         }
-        Ok(result)
+        Ok(std::mem::take(&mut *result))
     }
     fn verify_object(&self, obj: &Object, out: &mut impl Write) -> Result<()> {
         self.verify_object_at(obj, &self.object_path(&obj.generation)?, out)
@@ -339,7 +408,7 @@ impl Vault {
         self.verify_object_at(obj, path, &mut std::io::sink())
     }
     fn verify_object_at(&self, obj: &Object, path: &Path, out: &mut impl Write) -> Result<()> {
-        let (mut file, h) = Self::open_object_at(obj, path)?;
+        let (mut file, h, stamp) = Self::open_object_at(obj, path)?;
         let mut plain = Sha256::new();
         let mut cipher = Sha256::new();
         cipher.update(h);
@@ -353,6 +422,7 @@ impl Vault {
             out.write_all(&bytes)?;
         }
         let hash = plain.finalize();
+        stamp.check(path, &file)?;
         ensure!(
             hex::encode(hash) == obj.sha256
                 && self.blob(&hash) == obj.blob_id

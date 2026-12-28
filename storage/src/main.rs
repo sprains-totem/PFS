@@ -5,7 +5,7 @@ use pfs_storage::*;
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -71,6 +71,21 @@ enum Action {
         /// Portable trusted pin exported from a managed vault role.
         #[arg(long, conflicts_with = "replica_plan")]
         recovery_pin: Option<PathBuf>,
+    },
+    /// Write an authenticated byte range of a known asset to standard output.
+    Read {
+        key: PathBuf,
+        point: String,
+        asset: String,
+        offset: u64,
+        length: usize,
+        #[arg(long)]
+        replica_plan: Option<PathBuf>,
+        #[arg(long, conflicts_with = "replica_plan")]
+        recovery_pin: Option<PathBuf>,
+        /// Opt in to downloading one entire ciphertext object up to this many bytes.
+        #[arg(long)]
+        max_whole_bytes: Option<u64>,
     },
     /// Pin the complete, explicitly trusted point set for an independent replica.
     ReplicaPlan {
@@ -186,7 +201,7 @@ fn trusted_points(path: &Path) -> Result<Vec<String>> {
     Ok(points)
 }
 
-fn run() -> Result<Value> {
+fn run() -> Result<Option<Value>> {
     let args = Args::parse();
     if matches!(args.action, Action::Describe) {
         let mut report = protocol::describe(
@@ -201,6 +216,7 @@ fn run() -> Result<Value> {
                 "sync_package_preview",
                 "s3_multipart",
                 "local_recovery_role",
+                "read_range",
             ],
         );
         report["plugin_api"] = json!(API);
@@ -210,16 +226,16 @@ fn run() -> Result<Value> {
             "requires_instance_probe": true,
             "min_ciphertext_bytes": S3_MULTIPART_MIN_BYTES,
         });
-        return Ok(report);
+        return Ok(Some(report));
     }
     if let Action::RoleStatus { role_home } = &args.action {
-        return role_status(role_home);
+        return role_status(role_home).map(Some);
     }
     let store = session(
         &args.binding.context("BINDING_REQUIRED")?,
         "PFS_STORAGE_AUTH",
     )?;
-    match args.action {
+    let report = match args.action {
         Action::Describe | Action::RoleStatus { .. } => unreachable!(),
         Action::Probe { allow_test_writes } => {
             ensure!(allow_test_writes, "ACTIVE_CONSENT_REQUIRED");
@@ -262,6 +278,27 @@ fn run() -> Result<Value> {
             } else {
                 store.fetch_point(&vault, &key, &point, plan.as_ref())
             }
+        }
+        Action::Read {
+            key,
+            point,
+            asset,
+            offset,
+            length,
+            replica_plan,
+            recovery_pin,
+            max_whole_bytes,
+        } => {
+            ensure!(
+                length <= pfs_core::vault::MAX_READ_BYTES,
+                "REQUEST_TOO_LARGE"
+            );
+            let plan = replica_plan.as_deref().map(ReplicaPlan::read).transpose()?;
+            let pin = recovery_pin.as_deref().map(RecoveryPin::read).transpose()?;
+            let reader = store.open_reader(&key, &point, plan.as_ref(), pin.as_ref())?;
+            let bytes = reader.read(&asset, offset, length, max_whole_bytes)?;
+            std::io::stdout().lock().write_all(&bytes)?;
+            return Ok(None);
         }
         Action::ReplicaPlan {
             destination,
@@ -343,11 +380,12 @@ fn run() -> Result<Value> {
                 },
             )
         }
-    }
+    }?;
+    Ok(Some(report))
 }
 fn main() {
     match run() {
-        Ok(v) => {
+        Ok(Some(v)) => {
             println!("{v}");
             if v.get("verified") == Some(&Value::Bool(false))
                 || v.get("can_publish") == Some(&Value::Bool(false))
@@ -356,6 +394,7 @@ fn main() {
                 std::process::exit(2)
             }
         }
+        Ok(None) => {}
         Err(e) => {
             eprintln!("{}", protocol::error_report(&e));
             std::process::exit(1)

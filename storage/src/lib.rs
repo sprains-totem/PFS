@@ -11,12 +11,14 @@ use std::{
 };
 mod http;
 mod multipart;
+mod range;
 mod replicate;
 mod role;
 mod sync_package;
 mod transfer;
 use http::Remote;
 pub use pfs_core::vault::ReplicaPlan;
+pub use range::PointReader;
 pub use role::{RecoveryPin, Trial, role_status};
 pub const S3_MULTIPART_MIN_BYTES: u64 = multipart::THRESHOLD;
 
@@ -60,6 +62,8 @@ pub struct Page {
 pub struct Stat {
     pub size: u64,
     pub etag: Option<String>,
+    #[serde(skip)]
+    stamp: Option<pfs_core::Stamp>,
 }
 trait Store {
     fn binding(&self) -> &Binding;
@@ -74,7 +78,16 @@ trait Store {
     fn location(&self) -> Location;
     fn stat(&self, key: &str) -> Result<Stat>;
     fn list_page(&self, prefix: &str, cursor: Option<&str>, limit: usize) -> Result<Page>;
-    fn read(&self, key: &str, sink: &mut File, range: Option<(u64, u64)>) -> Result<()>;
+    fn read_pinned(
+        &self,
+        key: &str,
+        sink: &mut File,
+        observed: &Stat,
+        range: Option<(u64, u64)>,
+    ) -> Result<()>;
+    fn read(&self, key: &str, sink: &mut File, range: Option<(u64, u64)>) -> Result<()> {
+        self.read_pinned(key, sink, &self.stat(key)?, range)
+    }
     fn create(&self, key: &str, input: &Path) -> Result<()>;
     fn list(&self, prefix: &str, limit: usize) -> Result<Vec<String>> {
         let mut seen = BTreeSet::new();
@@ -258,6 +271,7 @@ impl Store for Local {
         Ok(Stat {
             size: stamp.size,
             etag: None,
+            stamp: Some(stamp),
         })
     }
     fn list_page(&self, prefix: &str, cursor: Option<&str>, limit: usize) -> Result<Page> {
@@ -284,9 +298,15 @@ impl Store for Local {
         }
         page(&self.binding, prefix, cursor, limit, items)
     }
-    fn read(&self, key: &str, sink: &mut File, range: Option<(u64, u64)>) -> Result<()> {
+    fn read_pinned(
+        &self,
+        key: &str,
+        sink: &mut File,
+        observed: &Stat,
+        range: Option<(u64, u64)>,
+    ) -> Result<()> {
         let p = self.path(key)?;
-        let stamp = pfs_core::Stamp::at(&p)?;
+        let stamp = observed.stamp.as_ref().context("INVALID_LOCAL_STAMP")?;
         let mut f = stamp.open(&p)?;
         let (offset, len) = range.unwrap_or((0, stamp.size));
         ensure!(
