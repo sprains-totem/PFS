@@ -58,4 +58,34 @@ python3 scripts/storage-check.py /path/to/verified/rclone
 python3 scripts/interop.py /path/to/verified/rclone
 ```
 
-rclone 1.70.3 的六个长度向量（0、1、65535、65536、65537、198765 字节）覆盖双方生成及双方解密。恢复点清单、文件名和目录结构由 PFS 格式定义。线上厂商驱动、超大文件分段、加密库整个迁移、跨设备调度与原件释放需要各自验收。
+rclone 1.70.3 的六个长度向量（0、1、65535、65536、65537、198765 字节）覆盖双方生成及双方解密。恢复点清单、文件名和目录结构由 PFS 格式定义。线上厂商驱动、超大文件分段、主存储角色切换、跨设备调度与原件释放需要各自验收。
+
+## 独立加密副本
+
+使用 `replica-plan`、`replica-copy` 和 `replica-verify` 复制一组完整的已发布恢复点。请先停止源库发布，准备独占的空目标，并从自己的发布记录整理完整的点 UUID 列表。列表为 JSON 字符串数组。计划中的点列表必须与源库分页结果相符，且覆盖所有父点。无需复制未被任何已发布点引用的孤立对象。复制期间保持两端无其他写入者。
+
+```sh
+target/release/pfs-storage --binding source.json replica-plan \
+  --destination destination.json --key "$KEY" --points-file points.json --plan replica-plan.json
+target/release/pfs-storage --binding source.json replica-copy \
+  --destination destination.json --key "$KEY" --plan replica-plan.json \
+  --state "/path/to/new-local-job" --allow-test-writes
+target/release/pfs-storage --binding destination.json replica-verify \
+  --key "$KEY" --plan replica-plan.json
+target/release/pfs-storage --binding destination.json fetch "$EMPTY_ENCRYPTED_DIR" "$KEY" "$POINT" \
+  --replica-plan replica-plan.json
+```
+
+源库使用 `PFS_STORAGE_AUTH`，复制时目标使用 `PFS_STORAGE_DEST_AUTH`。单独核验或读取目标时，目标凭据由 `PFS_STORAGE_AUTH` 提供。请将作业目录、密钥和可信计划放在两库之外。计划钉住库头、每个清单的密文摘要和两端绑定。计划本身不含密钥，但会暴露实例名称和点 UUID，应离线妥善保存。
+
+- 严格校验目录、对象代、历史父点和目标分页。目标先写入 `replica.intent.json`，再复制库头和去重后的不可变对象。所有对象及清单均核验后，才条件创建 `replica.complete.json`。两个标志内容相同。未完成时，取回与新版独立恢复工具会拒绝读取。
+- 作业目录记录所有业务写入可能派发的键。中断或响应未知时保留现场，排查后使用相同计划和作业目录重试。已存在的对象和清单必须完整核验，程序不会覆写或删除损坏对象。目标核验无需连回源库。两个状态文件都被删除或替换时，读取需要独立保存的计划才能检测这类变更。
+- 本地副本还可直接运行 `pfs-restore --vault "$LOCAL_REPLICA" --key "$KEY" --replica-plan replica-plan.json list`。从副本取回到普通本地恢复库后，已安装的清单和密文仍可独立使用。
+- 此功能保留源库及其角色，无法切换托管主存储。它不提供跨后端一致快照、权威多端回执或删除。同一路径和可识别的范围重叠会被拒绝。异名服务、代理和同一底层账号可能指向同一故障域，操作者需另行核实。传输恢复粒度为不可变对象，尚无 S3 分段上传。
+
+```sh
+python3 scripts/storage-lab.py --minio /path/to/verified/minio --cross-backend
+python3 scripts/storage-faults.py
+```
+
+本机 MinIO 和 WsgiDAV 双向复制测试在停掉源服务后，使用目标独立取回两点并校验历史版本、资产身份、手动集合、动态规则和硬链接。故障端点测试在服务接收对象后强制终止复制进程，另覆盖写入响应未知、封存前中断、损坏对象及更换目标。未做实体断电测试。

@@ -69,4 +69,4 @@ target/release/pfs-restore --vault /path/to/empty-vault --key /separate/location
 
 详见 [格式与运行边界](docs/format.md)、[性能原始数据](docs/performance.jsonl)。
 
-可用 `pfs-storage` 将已捕获的加密恢复点发布到通过能力探测的本地目录、S3 兼容桶或 WebDAV，再凭可信恢复点 ID 取回。见[存储配置、恢复演练与限制](docs/storage.md)。
+可用 `pfs-storage` 将已捕获的加密恢复点发布到通过能力探测的本地目录、S3 兼容桶或 WebDAV，再凭可信恢复点 ID 取回。也可将完整的已发布点集合复制到独立加密副本，并在源离线时单独核验与恢复。见[存储配置、恢复演练与限制](docs/storage.md)。

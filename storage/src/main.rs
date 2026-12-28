@@ -2,7 +2,11 @@ use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
 use pfs_storage::*;
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 #[derive(Parser)]
 #[command(
@@ -44,13 +48,49 @@ enum Action {
         vault: PathBuf,
         key: PathBuf,
         point: String,
+        /// Trusted offline plan. Required to detect both on-store markers being removed.
+        #[arg(long)]
+        replica_plan: Option<PathBuf>,
     },
+    /// Pin the complete, explicitly trusted point set for an independent replica.
+    ReplicaPlan {
+        #[arg(long)]
+        destination: PathBuf,
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        points_file: PathBuf,
+        #[arg(long)]
+        plan: PathBuf,
+    },
+    /// Copy an immutable snapshot, retaining the source and all evidence.
+    ReplicaCopy {
+        #[arg(long)]
+        destination: PathBuf,
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        plan: PathBuf,
+        #[arg(long)]
+        state: PathBuf,
+        #[arg(long)]
+        allow_test_writes: bool,
+    },
+    /// Authenticate the completed replica without access to its source.
+    ReplicaVerify {
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        plan: PathBuf,
+    },
+}
+fn session(binding: &Path, env: &str) -> Result<Session> {
+    let binding: Binding = serde_json::from_slice(&fs::read(binding)?)?;
+    binding.session(std::env::var(env).ok().as_deref())
 }
 fn run() -> Result<Value> {
     let args = Args::parse();
-    let binding: Binding = serde_json::from_slice(&fs::read(args.binding)?)?;
-    let credentials = std::env::var("PFS_STORAGE_AUTH").ok();
-    let store = binding.session(credentials.as_deref())?;
+    let store = session(&args.binding, "PFS_STORAGE_AUTH")?;
     match args.action {
         Action::Probe { allow_test_writes } => {
             ensure!(allow_test_writes, "ACTIVE_CONSENT_REQUIRED");
@@ -68,7 +108,44 @@ fn run() -> Result<Value> {
             ensure!(allow_test_writes, "ACTIVE_CONSENT_REQUIRED");
             store.publish_point(&vault, &key, &point, initialize)
         }
-        Action::Fetch { vault, key, point } => store.fetch_point(&vault, &key, &point),
+        Action::Fetch {
+            vault,
+            key,
+            point,
+            replica_plan,
+        } => {
+            let plan = replica_plan.as_deref().map(ReplicaPlan::read).transpose()?;
+            store.fetch_point(&vault, &key, &point, plan.as_ref())
+        }
+        Action::ReplicaPlan {
+            destination,
+            key,
+            points_file,
+            plan,
+        } => {
+            let to = session(&destination, "PFS_STORAGE_DEST_AUTH")?;
+            let points_file = points_file.canonicalize()?;
+            let stamp = pfs_core::Stamp::at(&points_file)?;
+            ensure!(stamp.size <= 4 * 1024 * 1024, "INVALID_REPLICA_POINT_SET");
+            let mut file = stamp.open(&points_file)?;
+            let points: Vec<String> = serde_json::from_reader((&mut file).take(stamp.size + 1))?;
+            stamp.check(&points_file, &file)?;
+            store.plan_replica(&to, &key, &points, &plan)
+        }
+        Action::ReplicaCopy {
+            destination,
+            key,
+            plan,
+            state,
+            allow_test_writes,
+        } => {
+            ensure!(allow_test_writes, "ACTIVE_CONSENT_REQUIRED");
+            let to = session(&destination, "PFS_STORAGE_DEST_AUTH")?;
+            store.copy_replica(&to, &key, &ReplicaPlan::read(&plan)?, &state)
+        }
+        Action::ReplicaVerify { key, plan } => {
+            store.verify_replica(&key, &ReplicaPlan::read(&plan)?)
+        }
     }
 }
 fn main() {

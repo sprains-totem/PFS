@@ -118,6 +118,7 @@ impl Remote {
                 .arg(format!("aws:amz:{}:s3", self.binding.region));
         }
         cmd.env_remove("PFS_STORAGE_AUTH")
+            .env_remove("PFS_STORAGE_DEST_AUTH")
             .stdin(Stdio::piped())
             .stdout(Stdio::from(output.try_clone()?))
             .stderr(Stdio::null());
@@ -287,9 +288,7 @@ impl Remote {
                 .path()
                 .strip_prefix(url.path())
                 .context("OUT_OF_SCOPE")?;
-            if name.ends_with('/') {
-                continue;
-            }
+            ensure!(!name.ends_with('/'), "UNSUPPORTED_STORAGE_ENTRY");
             validate(name)?;
             ensure!(!name.contains('/'), "OUT_OF_SCOPE");
             items.push(format!("{prefix}{name}"));
@@ -301,6 +300,16 @@ impl Remote {
 impl Store for Remote {
     fn binding(&self) -> &Binding {
         &self.binding
+    }
+    fn location(&self) -> Location {
+        let root = if self.binding.prefix.is_empty() {
+            self.base.clone()
+        } else {
+            self.base
+                .join(&format!("{}/", self.binding.prefix))
+                .expect("validated prefix")
+        };
+        Location::Remote(root)
     }
     fn stat(&self, key: &str) -> Result<Stat> {
         let resp = self.call(

@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import tempfile
+import signal
 import threading
 import urllib.parse
 
@@ -18,6 +19,8 @@ class Endpoint(ThreadingHTTPServer):
         self.data = {}
         self.mode = ""
         self.business_writes = []
+        self.held_write = threading.Event()
+        self.release_write = threading.Event()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -55,14 +58,25 @@ class Handler(BaseHTTPRequestHandler):
         if self.key in self.server.data and self.server.mode != "overwrites":
             self.send(412)
             return
-        self.server.data[self.key] = data
         canary = "/probe/" in self.key or "/points/probe-" in self.key
+        if self.server.mode == "before-complete" and self.key.endswith("/replica.complete.json"):
+            self.close_connection = True
+            return
+        self.server.data[self.key] = data
         if not canary:
             self.server.business_writes.append(self.key)
         if self.server.mode == "objects-uncertain" and "/objects/" in self.key:
             self.close_connection = True
             return
         if self.server.mode == "commit-uncertain" and "/points/" in self.key and not canary:
+            self.close_connection = True
+            return
+        if self.server.mode == "hold-object" and "/objects/" in self.key:
+            self.server.held_write.set()
+            self.server.release_write.wait(15)
+            self.close_connection = True
+            return
+        if self.server.mode == "seal-uncertain" and self.key.endswith("/replica.complete.json"):
             self.close_connection = True
             return
         self.send(201)
@@ -132,7 +146,10 @@ def tests(server, root):
     for mode in ("overwrites", "missing-next", "loop", "write-only", "revoked"):
         server.mode = mode
         cmd = binding(root/"case.json", "case", mode)
-        # Revoke can fail the read-only target check before any test write.
+        if mode == "revoked":
+            assert send(cmd, 1)["error"] == "PERMISSION_REQUIRED"
+            assert not server.business_writes
+            continue
         report = send(cmd, 2)
         assert not report["verified"] and not report["attempted"]
         assert not server.business_writes
@@ -179,6 +196,100 @@ def tests(server, root):
     server.data[obj] = saved
     assert result(*cmd, "fetch", out, key, point)["verified"]
     print("PASS gates, pagination, wrong ranges, weak ETag, both uncertain writes, target isolation, corrupted fetch retry")
+    (src / "one").write_bytes(b"second version")
+    result(*c, "scan")
+    second = result(*c, "capture", source, vault, key)["point"]
+    result(*cmd, "publish", vault, key, second, "--allow-test-writes")
+    target = root / "replica.json"
+    dst = binding(target, "replica", "replica")
+    known = root / "known.json"
+    known.write_text(json.dumps([point]))
+    plan = root / "plan.json"
+    plan_cmd = [*cmd, "replica-plan", "--destination", target, "--points-file", known,
+                "--key", key, "--plan", plan]
+    assert result(*plan_cmd, expected=1)["error"] == "REPLICA_POINT_SET_CHANGED"
+    known.write_text(json.dumps([point, second]))
+    result(*plan_cmd)
+    state = root / "state"
+    copy = [*cmd, "replica-copy", "--destination", target, "--key", key,
+            "--plan", plan, "--state", state, "--allow-test-writes"]
+    verify = [*dst, "replica-verify", "--key", key, "--plan", plan]
+    recv = root / "recv"
+    recv.mkdir()
+    fetch = [*dst, "fetch", recv, key, point, "--replica-plan", plan]
+    # Real process termination after the Provider has accepted the object,
+    # while its HTTP response is still blocked. The local journal must survive.
+    server.mode = "hold-object"
+    process = subprocess.Popen(copy, env={}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        assert server.held_write.wait(15), process.poll()
+        assert result(*copy, expected=1)["error"] == "REPLICA_BUSY"
+        process.kill()
+        assert process.wait(timeout=10) == -signal.SIGKILL
+    finally:
+        server.release_write.set()
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+        process.communicate(timeout=10)
+    assert "replica/replica.intent.json" in server.data
+    assert "replica/replica.complete.json" not in server.data
+    copied_key = next(k for k in server.data if k.startswith("replica/objects/"))
+    evidence = [json.loads(f.read_bytes()) for f in state.glob("*.json")]
+    assert any(e.get("key") == copied_key.removeprefix("replica/")
+               and e["state"] == "may_dispatch" for e in evidence)
+    assert result(*fetch, expected=1)["error"] == "INCOMPLETE_REPLICA"
+    assert result(*verify, expected=1)["error"] == "INCOMPLETE_REPLICA"
+    assert not list(recv.iterdir())
+
+    dest_data = server.data[copied_key]
+    server.data[copied_key] = dest_data[:-1] + bytes([dest_data[-1] ^ 1])
+    server.mode = ""
+    failed = result(*copy, expected=2)
+    assert failed["stage"] == "objects" and not failed["verified"]
+    assert server.business_writes.count(copied_key) == 1
+    assert not any(k.startswith("replica/points/") and "/probe-" not in k for k in server.data)
+    server.data[copied_key] = dest_data
+
+    wrong = root / "wrong.json"
+    binding(wrong, "replica", "different")
+    changed = copy[:]
+    changed[changed.index("--destination") + 1] = wrong
+    writes = server.business_writes[:]
+    assert result(*changed, expected=1)["error"] == "REPLICA_BINDING_CHANGED"
+    assert server.business_writes == writes
+
+    server.mode = "commit-uncertain"
+    interrupted = result(*copy, expected=2)
+    assert interrupted["stage"] == "manifests" and interrupted["error"] == "WRITE_UNKNOWN"
+    assert result(*fetch, expected=1)["error"] == "INCOMPLETE_REPLICA"
+    server.mode = "before-complete"
+    final = result(*copy, expected=2)
+    assert final["stage"] == "seal" and final["error"] == "WRITE_UNKNOWN"
+    assert result(*fetch, expected=1)["error"] == "INCOMPLETE_REPLICA"
+    assert sum(k.startswith("replica/points/") and "/probe-" not in k for k in server.data) == 2
+    server.mode = "seal-uncertain"
+    sealed = result(*copy, expected=2)
+    assert sealed["stage"] == "seal" and sealed["error"] == "WRITE_UNKNOWN"
+    assert server.data["replica/replica.complete.json"] == plan.read_bytes()
+    server.mode = ""
+    assert result(*copy)["verified"]
+    assert all(server.business_writes.count(k) == 1 for k in server.business_writes[server.business_writes.index(copied_key):])
+    severed_source = [k for k in server.data if k.startswith("a/")]
+    for k in severed_source:
+        del server.data[k]
+    assert result(*verify)["verified"]
+    flags = [f"replica/replica.{status}.json" for status in ("intent", "complete")]
+    saved_flags = [server.data.pop(k) for k in flags]
+    assert result(*fetch, expected=1)["error"] == "REPLICA_PLAN_CHANGED"
+    server.data.update(zip(flags, saved_flags))
+    assert result(*fetch)["verified"]
+    export = root / "export"
+    export.mkdir()
+    result(BIN/"pfs-restore", "--vault", recv, "--key", key, "export", point, export)
+    assert (export / "files/one").read_bytes() == b"synthetic" * 10000
+    print("PASS replica kill, lock, durable write intent, corruption, partial seal, detached verification, recovery")
+
 
 
 if __name__ == "__main__":

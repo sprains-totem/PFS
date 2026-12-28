@@ -17,6 +17,13 @@ use zeroize::Zeroizing;
 
 const BLOCK: u64 = 65536;
 const MAGIC: &[u8; 8] = b"RCLONE\0\0";
+mod replica;
+use replica::replica_fence;
+pub use replica::{
+    REPLICA_COMPLETE, REPLICA_INTENT, REPLICA_PLAN_MAX, REPLICA_POINT_LIMIT, ReplicaPlan,
+    canonical_id,
+};
+
 fn random<const N: usize>() -> [u8; N] {
     let mut buf = [0; N];
     OsRng.fill_bytes(&mut buf);
@@ -47,7 +54,7 @@ struct Header {
     vault_id: String,
     key_check: String,
 }
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Object {
     pub blob_id: String,
@@ -85,6 +92,7 @@ pub struct Vault {
     #[cfg(feature = "catalog")]
     key_identity: String,
     id: String,
+    replica: Option<ReplicaPlan>,
     content: XSalsa20Poly1305,
     metadata: XChaCha20Poly1305,
     id_key: Zeroizing<[u8; 32]>,
@@ -128,17 +136,39 @@ impl Vault {
         Ok(vault)
     }
     pub fn open(root: &Path, key: &Path) -> Result<Self> {
+        Self::open_pinned(root, key, None)
+    }
+    /// Open a completed local replica against an optional offline plan. Supplying the
+    /// plan also detects the loss or replacement of both on-store markers.
+    pub fn open_pinned(root: &Path, key: &Path, expected: Option<&ReplicaPlan>) -> Result<Self> {
         let root = root.canonicalize()?;
-        let header: Header = serde_json::from_reader(
-            File::open(safe_child(&root, Path::new("vault.meta.json"))?)?.take(4096),
-        )?;
+        let replica = replica_fence(&root)?;
+        if let Some(expected) = expected {
+            ensure!(replica.as_ref() == Some(expected), "REPLICA_PLAN_CHANGED");
+        }
+        let path = safe_child(&root, Path::new("vault.meta.json"))?;
+        let stamp = Stamp::at(&path)?;
+        ensure!((2..=4096).contains(&stamp.size), "INVALID_VAULT_HEADER");
+        let mut file = stamp.open(&path)?;
+        let mut bytes = Vec::new();
+        (&mut file).take(stamp.size + 1).read_to_end(&mut bytes)?;
+        stamp.check(&path, &file)?;
+        ensure!(bytes.len() as u64 == stamp.size, "INVALID_VAULT_HEADER");
+        let header: Header = serde_json::from_slice(&bytes)?;
         ensure!(header.format == 1, "UNSUPPORTED_FORMAT");
         uuid(&header.vault_id)?;
-        let vault = Self::derive(root, header.vault_id, key)?;
+        if let Some(plan) = &replica {
+            ensure!(
+                plan.header == digest(&bytes) && plan.vault == header.vault_id,
+                "REPLICA_HEADER_CHANGED"
+            );
+        }
+        let mut vault = Self::derive(root, header.vault_id, key)?;
         ensure!(
             vault.blob(b"pfs/v1/key-check") == header.key_check,
             "WRONG_RECOVERY_KEY"
         );
+        vault.replica = replica;
         Ok(vault)
     }
     fn derive(root: PathBuf, vault_id: String, key: &Path) -> Result<Self> {
@@ -184,6 +214,7 @@ impl Vault {
             #[cfg(feature = "catalog")]
             key_identity: identity(&m),
             id: vault_id,
+            replica: None,
             content,
             metadata,
             id_key,
@@ -341,6 +372,10 @@ impl Vault {
         (&mut file).take(m.size).read_to_end(&mut bytes)?;
         m.check(path, &file)?;
         ensure!(bytes.len() == m.size as usize, "INVALID_MANIFEST");
+        if let Some(plan) = &self.replica {
+            let expected = plan.point_digest(point)?;
+            ensure!(digest(&bytes) == expected, "REPLICA_MANIFEST_CHANGED");
+        }
         let data = self
             .metadata
             .decrypt(
@@ -388,6 +423,15 @@ impl Vault {
         Ok(p)
     }
     pub fn list(&self) -> Result<Vec<Value>> {
+        if let Some(plan) = &self.replica {
+            let mut list = plan
+                .points
+                .keys()
+                .map(|point| self.point_summary(point))
+                .collect::<Result<Vec<_>>>()?;
+            list.sort_by_key(|v| v["finished"].as_i64());
+            return Ok(list);
+        }
         let mut list = vec![];
         for entry in fs::read_dir(safe_child(&self.root, Path::new("points"))?)? {
             let path = entry?.path();
@@ -401,11 +445,16 @@ impl Vault {
             if point.starts_with("probe-") {
                 continue;
             }
-            let p = self.inspect(point)?;
-            list.push(json!({"id":point,"parent":p.parent,"finished":p.finished,"assets":p.entries.len(),"objects":p.objects.len()}));
+            list.push(self.point_summary(point)?);
         }
         list.sort_by_key(|v| v["finished"].as_i64());
         Ok(list)
+    }
+    fn point_summary(&self, point: &str) -> Result<Value> {
+        let p = self.inspect(point)?;
+        Ok(
+            json!({"id":point,"parent":p.parent,"finished":p.finished,"assets":p.entries.len(),"objects":p.objects.len()}),
+        )
     }
     pub fn verify(&self, point: &str) -> Result<Value> {
         let p = self.inspect(point)?;
@@ -474,6 +523,7 @@ impl Catalog {
     /// Capture an explicit root. Other sources, local authorization paths and credentials stay private.
     pub fn capture(&self, root: &str, vault: &Vault) -> Result<Value> {
         self.guard_output(&vault.root)?;
+        ensure!(replica_fence(&vault.root)?.is_none(), "READ_ONLY_REPLICA");
         let source = self
             .sources()?
             .into_iter()

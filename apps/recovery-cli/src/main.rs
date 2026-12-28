@@ -1,6 +1,6 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use pfs_core::vault::Vault;
+use pfs_core::vault::{ReplicaPlan, Vault};
 use serde_json::{Value, json};
 use std::{io::Write, path::PathBuf};
 
@@ -11,6 +11,9 @@ struct Args {
     vault: PathBuf,
     #[arg(long)]
     key: PathBuf,
+    /// 核对独立保存的可信副本计划，防止两个库内标志均被移除或替换
+    #[arg(long)]
+    replica_plan: Option<PathBuf>,
     #[command(subcommand)]
     action: Action,
 }
@@ -40,7 +43,12 @@ enum Action {
 }
 fn run() -> Result<Option<Value>> {
     let args = Args::parse();
-    let v = Vault::open(&args.vault, &args.key)?;
+    let plan = args
+        .replica_plan
+        .as_deref()
+        .map(ReplicaPlan::read)
+        .transpose()?;
+    let v = Vault::open_pinned(&args.vault, &args.key, plan.as_ref())?;
     Ok(Some(match args.action {
         Action::List => json!(v.list()?),
         Action::Inspect { point } => json!(v.inspect(&point)?),

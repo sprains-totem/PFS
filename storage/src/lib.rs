@@ -10,8 +10,10 @@ use std::{
     path::{Path, PathBuf},
 };
 mod http;
+mod replicate;
 mod transfer;
 use http::Remote;
+pub use pfs_core::vault::ReplicaPlan;
 
 pub const API: u32 = 1;
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,6 +63,7 @@ trait Store {
         b.binding_rev = 0;
         b.fingerprint()
     }
+    fn location(&self) -> Location;
     fn stat(&self, key: &str) -> Result<Stat>;
     fn list_page(&self, prefix: &str, cursor: Option<&str>, limit: usize) -> Result<Page>;
     fn read(&self, key: &str, sink: &mut File, range: Option<(u64, u64)>) -> Result<()>;
@@ -87,6 +90,29 @@ trait Store {
             );
         }
         Ok(output.into_iter().collect())
+    }
+}
+
+enum Location {
+    Local(PathBuf, String),
+    Remote(url::Url),
+}
+impl Location {
+    fn overlaps(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Local(a, x), Self::Local(b, y)) => {
+                x == y || a.starts_with(b) || b.starts_with(a)
+            }
+            (Self::Remote(a), Self::Remote(b)) if a.origin() == b.origin() => {
+                let a = a.path().to_ascii_lowercase();
+                let b = b.path().to_ascii_lowercase();
+                a.starts_with(&b) || b.starts_with(&a)
+            }
+            _ => false,
+        }
+    }
+    fn contains_path(&self, path: &Path) -> bool {
+        matches!(self, Self::Local(root, _) if path.starts_with(root) || root.starts_with(path))
     }
 }
 pub struct Session {
@@ -200,6 +226,9 @@ impl Store for Local {
             &self.identity,
         ))?))
     }
+    fn location(&self) -> Location {
+        Location::Local(self.root.clone(), self.identity.clone())
+    }
     fn stat(&self, key: &str) -> Result<Stat> {
         let p = self.path(key)?;
         let stamp = pfs_core::Stamp::at(&p).map_err(|e| {
@@ -220,17 +249,23 @@ impl Store for Local {
         ensure!(prefix.ends_with('/'), "INVALID_PAGE");
         let dir = self.path(prefix.trim_end_matches('/'))?;
         let mut items = vec![];
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            if entry.file_type()?.is_file() {
-                let key = format!(
-                    "{}{}",
-                    prefix,
-                    entry.file_name().to_str().context("INVALID_OBJECT")?
-                );
-                validate(&key)?;
-                items.push(key);
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return page(&self.binding, prefix, cursor, limit, items);
             }
+            Err(e) => return Err(e.into()),
+        };
+        for entry in entries {
+            let entry = entry?;
+            ensure!(entry.file_type()?.is_file(), "UNSUPPORTED_STORAGE_ENTRY");
+            let key = format!(
+                "{}{}",
+                prefix,
+                entry.file_name().to_str().context("INVALID_OBJECT")?
+            );
+            validate(&key)?;
+            items.push(key);
         }
         page(&self.binding, prefix, cursor, limit, items)
     }

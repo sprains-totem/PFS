@@ -1,10 +1,13 @@
 //! The coordinator validates encrypted bytes. Providers see only file descriptors/paths and object keys.
 use super::*;
-use pfs_core::{private_dir, vault::Vault};
+use pfs_core::{
+    private_dir,
+    vault::{REPLICA_COMPLETE, REPLICA_INTENT, Vault},
+};
 
-const HEADER: &str = "vault.meta.json";
-const POINTS: &str = "points/";
-const MANIFEST_MAX: u64 = 512 * 1024 * 1024;
+pub(super) const HEADER: &str = "vault.meta.json";
+pub(super) const POINTS: &str = "points/";
+pub(super) const MANIFEST_MAX: u64 = 512 * 1024 * 1024;
 const TICKET_SCHEMA: u32 = 1;
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -69,6 +72,10 @@ impl Session {
         allow_initialize: bool,
     ) -> Result<Value> {
         let store = self.store.as_ref();
+        ensure!(
+            !exists(store, REPLICA_INTENT)? && !exists(store, REPLICA_COMPLETE)?,
+            "READ_ONLY_REPLICA"
+        );
         let root = root.canonicalize()?;
         let vault = Vault::open(&root, key)?;
         let manifest_key = format!("{POINTS}{point}.bin");
@@ -195,7 +202,13 @@ impl Session {
 
     /// Fetch a specifically trusted point ID. The local commit appears only after
     /// authenticated readback and verification of every referenced object.
-    pub fn fetch_point(&self, root: &Path, key: &Path, point: &str) -> Result<Value> {
+    pub fn fetch_point(
+        &self,
+        root: &Path,
+        key: &Path,
+        point: &str,
+        expected: Option<&ReplicaPlan>,
+    ) -> Result<Value> {
         let root = root.canonicalize()?;
         ensure!(root.is_dir(), "INVALID_ROOT");
         ensure!(
@@ -203,6 +216,18 @@ impl Session {
             "KEY_MUST_BE_SEPARATE"
         );
         let store = self.store.as_ref();
+        let replica = super::replicate::require_readable(store)?;
+        if let Some(expected) = expected {
+            ensure!(replica.as_ref() == Some(expected), "REPLICA_PLAN_CHANGED");
+        }
+        ensure!(
+            !safe_child(&root, Path::new(REPLICA_INTENT))?.try_exists()?
+                && !safe_child(&root, Path::new(REPLICA_COMPLETE))?.try_exists()?,
+            "READ_ONLY_REPLICA"
+        );
+        if let Some(plan) = &replica {
+            plan.point_digest(point)?;
+        }
         let manifest_key = format!("{POINTS}{point}.bin");
         validate(&manifest_key)?;
         let header = download(store, HEADER, 4096)?;
@@ -211,6 +236,7 @@ impl Session {
         fs::copy(header.path(), anchored.join(HEADER))?;
         let vault = Vault::open(&anchored, key)?;
         let manifest = download(store, &manifest_key, MANIFEST_MAX)?;
+        super::replicate::check_read_pin(replica.as_ref(), point, header.path(), manifest.path())?;
         let plan = vault.inspect_cipher_manifest(point, manifest.path())?;
         let fixed_header = safe_child(&root, Path::new(HEADER))?;
         let mut entries = fs::read_dir(&root)?;
@@ -256,7 +282,7 @@ impl Session {
     }
 }
 
-fn hash_path(path: &Path) -> Result<String> {
+pub(super) fn hash_path(path: &Path) -> Result<String> {
     let stamp = pfs_core::Stamp::at(path)?;
     let mut file = stamp.open(path)?;
     let (_, digest) = full_hash(&mut file, || Ok(()))?;
@@ -276,7 +302,7 @@ fn freeze(root: &Path, name: &str, max: u64) -> Result<tempfile::NamedTempFile> 
     stamp.check(&path, &file)?;
     Ok(tmp)
 }
-fn download(store: &dyn Store, key: &str, max: u64) -> Result<tempfile::NamedTempFile> {
+pub(super) fn download(store: &dyn Store, key: &str, max: u64) -> Result<tempfile::NamedTempFile> {
     let size = store.stat(key)?.size;
     ensure!(size <= max, "INVALID_LENGTH");
     let mut tmp = scratch()?;
@@ -289,7 +315,7 @@ fn scratch() -> Result<tempfile::NamedTempFile> {
         std::env::temp_dir().canonicalize()?,
     )?)
 }
-fn exists(store: &dyn Store, key: &str) -> Result<bool> {
+pub(super) fn exists(store: &dyn Store, key: &str) -> Result<bool> {
     match store.stat(key) {
         Ok(_) => Ok(true),
         Err(e) if e.to_string() == "NOT_FOUND" => Ok(false),
@@ -330,7 +356,7 @@ fn install(path: &Path, input: &Path, verify: impl Fn(&Path) -> Result<()>) -> R
     }
     verify(path)
 }
-fn already_exists(result: &Result<()>) -> bool {
+pub(super) fn already_exists(result: &Result<()>) -> bool {
     result.as_ref().is_err_and(|e| {
         e.downcast_ref::<std::io::Error>()
             .is_some_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists)
