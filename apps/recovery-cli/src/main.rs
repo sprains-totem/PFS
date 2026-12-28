@@ -1,5 +1,6 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use pfs_core::protocol;
 use pfs_core::vault::{ReplicaPlan, Vault};
 use serde_json::{Value, json};
 use std::{io::Write, path::PathBuf};
@@ -8,9 +9,9 @@ use std::{io::Write, path::PathBuf};
 #[command(version, about = "PFS · 独立恢复工具。密钥文件应单独保存。")]
 struct Args {
     #[arg(long)]
-    vault: PathBuf,
+    vault: Option<PathBuf>,
     #[arg(long)]
-    key: PathBuf,
+    key: Option<PathBuf>,
     /// 核对独立保存的可信副本计划，防止两个库内标志均被移除或替换
     #[arg(long)]
     replica_plan: Option<PathBuf>,
@@ -19,6 +20,8 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Report compiled capabilities without opening a vault.
+    Describe,
     List,
     Inspect {
         point: String,
@@ -43,14 +46,25 @@ enum Action {
 }
 fn run() -> Result<Option<Value>> {
     let args = Args::parse();
+    if matches!(args.action, Action::Describe) {
+        return Ok(Some(protocol::describe(
+            "pfs-restore",
+            env!("CARGO_PKG_VERSION"),
+            protocol::Formats::Vault,
+            &["inspect", "verify", "export", "read_range", "replica_pin"],
+        )));
+    }
+    let vault = args.vault.context("VAULT_REQUIRED")?;
+    let key = args.key.context("KEY_REQUIRED")?;
     let plan = args
         .replica_plan
         .as_deref()
         .map(ReplicaPlan::read)
         .transpose()?;
-    let v = Vault::open_pinned(&args.vault, &args.key, plan.as_ref())?;
+    let v = Vault::open_pinned(&vault, &key, plan.as_ref())?;
     Ok(Some(match args.action {
         Action::List => json!(v.list()?),
+        Action::Describe => unreachable!(),
         Action::Inspect { point } => json!(v.inspect(&point)?),
         Action::Verify { point } => v.verify(&point)?,
         Action::Export {
@@ -86,7 +100,7 @@ fn main() {
         }
         Ok(None) => {}
         Err(e) => {
-            eprintln!("{}", json!({"error":e.to_string()}));
+            eprintln!("{}", protocol::error_report(&e));
             std::process::exit(1)
         }
     }

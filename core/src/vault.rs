@@ -127,7 +127,7 @@ impl Vault {
             Ok(serde_json::to_writer(
                 f,
                 &Header {
-                    format: 1,
+                    format: crate::protocol::VAULT_FORMAT,
                     vault_id: id,
                     key_check: vault.blob(b"pfs/v1/key-check"),
                 },
@@ -155,7 +155,10 @@ impl Vault {
         stamp.check(&path, &file)?;
         ensure!(bytes.len() as u64 == stamp.size, "INVALID_VAULT_HEADER");
         let header: Header = serde_json::from_slice(&bytes)?;
-        ensure!(header.format == 1, "UNSUPPORTED_FORMAT");
+        ensure!(
+            header.format == crate::protocol::VAULT_FORMAT,
+            "UNSUPPORTED_FORMAT"
+        );
         uuid(&header.vault_id)?;
         if let Some(plan) = &replica {
             ensure!(
@@ -388,7 +391,7 @@ impl Vault {
             .map_err(|_| anyhow::anyhow!("MANIFEST_AUTH_FAILED"))?;
         let p: Point = serde_json::from_slice(&data)?;
         ensure!(
-            p.id == point && p.format == 1 && p.vault_id == self.id,
+            p.id == point && p.format == crate::protocol::VAULT_FORMAT && p.vault_id == self.id,
             "UNSUPPORTED_FORMAT"
         );
         let mut paths = BTreeSet::new();
@@ -591,7 +594,7 @@ impl Catalog {
             entries.push(Entry{asset:item.id,revision,paths,blob_id,facts:json!({"kind":item.kind,"date":item.date,"source":item.date_source,"place":item.place,"note":item.note,"pinned":item.pinned,"sets":details["sets"]})});
         }
         let point = Point {
-            format: 1,
+            format: crate::protocol::VAULT_FORMAT,
             vault_id: vault.id.clone(),
             id: id(),
             parent,

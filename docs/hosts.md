@@ -1,0 +1,23 @@
+# 独立宿主与兼容性
+
+`pfs`、`pfs-worker`、`pfs-storage` 和 `pfs-restore` 均支持 `describe`。描述无需打开目录册、连接存储或读取密钥。以当前二进制报告的 `features` 为准。程序编入存储适配器只表示可以尝试连接，实际操作仍取决于授权和针对该实例的能力探测。
+
+| 宿主 | 此版本的边界 |
+| --- | --- |
+| `pfs` 与 macOS 内置核心 | 目录册 v1 可升级至 v2。查询、计划与本地回执采用同一份 Rust 实现。可捕获本地恢复点 |
+| `pfs-worker` | 目录册 v1 可升级至 v2。单次扫描、可选 EXIF、已授权的增量归档和对账。无云发布裁决、GC 或跨机接管 |
+| `pfs-storage` | 存储接口 1，加密恢复式仓库格式 1。只发布、取回和复制已捕获的恢复点 |
+| `pfs-restore` | 加密恢复式仓库格式 1。独立构建不编入 SQLite。可在原目录册和来源都离线时恢复 |
+
+桌面通过子进程标准输入发送 UTF-8 JSON。新的客户端传 `sdk_api: 1` 和 `command_schema: 1`。初版省略这两个字段，仍按版本 1 解析。未知版本、未知动作和超过 1 MiB 的请求在打开目录册之前拒绝。高于当前版本的目录册和仓库格式均被拒绝。退出状态 1 的领域错误在标准错误输出 JSON，`error` 保留诊断信息，`code` 提供机器可读分类，`retryable` 表示可尝试再次调用。各程序的 `--help` 和其他参数解析提示由命令行解析器提供。
+
+本机以目录册的 `owner.lock` 独占访问。即使请求只查询，也由同一核心打开目录册。另一进程持锁时返回 `SPACE_BUSY`，等待它退出后可再次调用。请把目录册放在本机磁盘，勿通过云同步和网络文件系统共享打开中的 SQLite。这项机制通过了桌面与独立 Worker 的双向争用测试，尚无跨设备发布交接。
+
+```sh
+mkdir -p target/host-test
+for tool in pfs pfs-worker pfs-restore pfs-storage; do
+  cargo build --locked --release -p "$tool"
+  cp "target/release/$tool" "target/host-test/$tool"
+done
+python3 scripts/host-check.py --bins target/host-test
+```

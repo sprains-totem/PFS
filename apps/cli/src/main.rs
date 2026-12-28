@@ -1,6 +1,6 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
-use pfs_core::{Catalog, Filter};
+use pfs_core::{Catalog, Filter, protocol};
 use serde_json::{Value, json};
 use std::{io::Read, path::PathBuf};
 
@@ -94,18 +94,82 @@ enum Command {
     /// 桌面端以标准输入传入一条 JSON 请求，避免将搜索词放入进程参数
     Request,
 }
+fn request() -> Result<Value> {
+    const MAX_BYTES: usize = 1_048_576;
+    let mut raw = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take((MAX_BYTES + 1) as u64)
+        .read_to_end(&mut raw)?;
+    ensure!(raw.len() <= MAX_BYTES, "REQUEST_TOO_LARGE");
+    let r: Value = serde_json::from_slice(&raw)?;
+    for (field, version) in [
+        ("sdk_api", protocol::SDK_API),
+        ("command_schema", protocol::COMMAND_SCHEMA),
+    ] {
+        // The initial desktop build omitted these fields and spoke v1.
+        ensure!(
+            r.get(field)
+                .is_none_or(|v| v.as_u64() == Some(version.into())),
+            if field == "sdk_api" {
+                "UNSUPPORTED_SDK_API"
+            } else {
+                "UNSUPPORTED_COMMAND_SCHEMA"
+            }
+        );
+    }
+    ensure!(
+        matches!(
+            r["action"].as_str(),
+            Some(
+                "list"
+                    | "details"
+                    | "original"
+                    | "preview"
+                    | "commit"
+                    | "archive-run"
+                    | "archive-pause"
+                    | "archive-resume"
+                    | "archive-skip"
+                    | "duplicates"
+            )
+        ),
+        "INVALID_COMMAND"
+    );
+    Ok(r)
+}
+
 fn run() -> Result<Value> {
     let args = Args::parse();
+    if matches!(args.command, Command::Describe) {
+        return Ok(protocol::describe(
+            "pfs",
+            env!("CARGO_PKG_VERSION"),
+            protocol::Formats::CatalogAndVault,
+            &[
+                "local",
+                "facets",
+                "sha256",
+                "collections",
+                "archive",
+                "archive_queue",
+                "vault",
+                "request",
+            ],
+        ));
+    }
+    let request = if matches!(args.command, Command::Request) {
+        let r = request()?;
+        let filter: Filter = serde_json::from_value(r.get("filter").cloned().unwrap_or(json!({})))?;
+        Some((r, filter))
+    } else {
+        None
+    };
     let home = match args.home {
         Some(p) => p,
         None => PathBuf::from(std::env::var_os("HOME").context("HOME_REQUIRED")?)
             .join("Library/Application Support/PFS"),
     };
-    if matches!(args.command, Command::Describe) {
-        return Ok(
-            json!({"sdk_api":1,"schema":2,"catalog":2,"features":["local","facets","sha256","collections","archive","archive_queue","vault"],"delete":false}),
-        );
-    }
     let c = Catalog::open(&home)?;
     let scan = || -> Result<Value> {
         let scan = c.scan(|_| Ok(()))?;
@@ -119,7 +183,7 @@ fn run() -> Result<Value> {
             c.guard_output(&vault.canonicalize()?)?;
             c.guard_key(&key)?;
             pfs_core::vault::Vault::init(&vault, &key)?;
-            json!({"ok":true,"format":1})
+            json!({"ok":true,"format":protocol::VAULT_FORMAT})
         }
         Command::Capture { root, vault, key } => {
             c.guard_key(&key)?;
@@ -160,9 +224,7 @@ fn run() -> Result<Value> {
         Command::Preview { intent } => c.preview(&serde_json::from_str(&intent)?)?,
         Command::Commit { plan } => c.commit(&plan)?,
         Command::Request => {
-            let r: Value = serde_json::from_reader(std::io::stdin().lock().take(1_048_576))?;
-            let filter: Filter =
-                serde_json::from_value(r.get("filter").cloned().unwrap_or(json!({})))?;
+            let (r, filter) = request.context("INVALID_COMMAND")?;
             let asset = r["asset"].as_str().unwrap_or_default();
             match r["action"].as_str().unwrap_or_default() {
                 "list" => {
@@ -195,7 +257,7 @@ fn main() {
     match run() {
         Ok(v) => println!("{v}"),
         Err(e) => {
-            eprintln!("{}", json!({"error":e.to_string()}));
+            eprintln!("{}", protocol::error_report(&e));
             std::process::exit(1)
         }
     }

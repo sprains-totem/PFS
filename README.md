@@ -40,7 +40,7 @@ target/release/pfs archive-resume RULE_UUID
 target/release/pfs archive-run
 ```
 
-用 `--home DIR` 选用独立目录册。预览 10 分钟有效，目录册变化后需重新预览。重复提交返回原回执。Worker 执行单轮扫描及已启用的增量归档，独占同一目录册的写锁。
+用 `--home DIR` 选用独立目录册。预览 10 分钟有效，目录册变化后需重新预览。重复提交返回原回执。Worker 执行单轮扫描及已启用的增量归档，独占同一目录册的写锁。各工具的能力、格式版本及错误约定见[独立宿主与兼容性](docs/hosts.md)。
 
 ## 验证
 

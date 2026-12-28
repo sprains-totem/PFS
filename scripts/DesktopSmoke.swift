@@ -7,6 +7,20 @@ import SwiftUI
     app.setActivationPolicy(.accessory)
     let args = CommandLine.arguments
     let model = Space(home: args[1])
+    if args[2] == "--busy-only" {
+      var result: Result<Any, Error>?
+      model.engine.call(["request"], ["action": "list"]) { result = $0 }
+      let deadline = Date().addingTimeInterval(10)
+      while result == nil && Date() < deadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+      }
+      if case .failure(let failure as Failure) = result {
+        precondition(failure.reason == "SPACE_BUSY", "Unexpected error \(failure.reason)")
+        print("PASS desktop reports Worker ownership")
+        return
+      }
+      fatalError("Expected SPACE_BUSY from the bundled core")
+    }
     let root = Library().environmentObject(model).frame(width: 1150, height: 720)
     let view = NSHostingView(rootView: root)
     let window = NSWindow(

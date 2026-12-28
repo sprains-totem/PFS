@@ -1,6 +1,6 @@
-use clap::Parser;
-use pfs_core::Catalog;
-use serde_json::json;
+use clap::{Parser, Subcommand};
+use pfs_core::{Catalog, protocol};
+use serde_json::{Value, json};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -10,18 +10,41 @@ use std::path::PathBuf;
 )]
 struct Args {
     #[arg(long)]
-    home: PathBuf,
+    home: Option<PathBuf>,
     #[arg(long)]
     enrich: bool,
+    #[command(subcommand)]
+    command: Option<Command>,
 }
-fn main() -> anyhow::Result<()> {
+#[derive(Subcommand)]
+enum Command {
+    /// Report compiled capabilities without opening a catalog.
+    Describe,
+}
+fn run() -> anyhow::Result<Value> {
     let args = Args::parse();
-    let c = Catalog::open(&args.home)?;
+    if matches!(args.command, Some(Command::Describe)) {
+        return Ok(protocol::describe(
+            "pfs-worker",
+            env!("CARGO_PKG_VERSION"),
+            protocol::Formats::Catalog,
+            &["scan", "enrich", "archive_queue", "reconcile"],
+        ));
+    }
+    let home = args.home.ok_or_else(|| anyhow::anyhow!("HOME_REQUIRED"))?;
+    let c = Catalog::open(&home)?;
     let scan = c.scan(|_| Ok(()))?;
     let enriched = if args.enrich { c.enrich()? } else { 0 };
-    println!(
-        "{}",
-        json!({"scan":scan,"enriched":enriched,"archive_queue":c.run_archive()?,"archive":c.reconcile()?})
-    );
-    Ok(())
+    Ok(
+        json!({"scan":scan,"enriched":enriched,"archive_queue":c.run_archive()?,"archive":c.reconcile()?}),
+    )
+}
+fn main() {
+    match run() {
+        Ok(result) => println!("{result}"),
+        Err(e) => {
+            eprintln!("{}", protocol::error_report(&e));
+            std::process::exit(1)
+        }
+    }
 }

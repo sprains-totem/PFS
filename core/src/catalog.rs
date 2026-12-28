@@ -42,7 +42,12 @@ impl Catalog {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(home.join("owner.lock"))?;
-        fs2::FileExt::try_lock_exclusive(&lock).context("SPACE_BUSY")?;
+        if let Err(error) = fs2::FileExt::try_lock_exclusive(&lock) {
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                return Err(error).context("SPACE_BUSY");
+            }
+            return Err(error.into());
+        }
         let path = home.join("index.sqlite");
         let db = Connection::open_with_flags(
             &path,
@@ -50,7 +55,7 @@ impl Catalog {
         )?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            matches!(version, 1 | 2)
+            matches!(version, 1 | protocol::CATALOG_VERSION)
                 || version == 0
                     && db.query_row("SELECT count(*) FROM sqlite_master", [], |r| r
                         .get::<_, i64>(0))?
@@ -58,7 +63,7 @@ impl Catalog {
             "UNSUPPORTED_CATALOG"
         );
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32768")?;
-        if version < 2 {
+        if version < protocol::CATALOG_VERSION {
             let tx = db.unchecked_transaction()?;
             if version == 0 {
                 tx.execute_batch(include_str!("schema.sql"))?;

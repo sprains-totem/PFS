@@ -1,5 +1,6 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
+use pfs_core::protocol;
 use pfs_storage::*;
 use serde_json::{Value, json};
 use std::{
@@ -15,12 +16,14 @@ use std::{
 )]
 struct Args {
     #[arg(long)]
-    binding: PathBuf,
+    binding: Option<PathBuf>,
     #[command(subcommand)]
     action: Action,
 }
 #[derive(Subcommand)]
 enum Action {
+    /// List compiled plugins and limits without connecting to a target.
+    Describe,
     Probe {
         #[arg(long)]
         allow_test_writes: bool,
@@ -90,8 +93,24 @@ fn session(binding: &Path, env: &str) -> Result<Session> {
 }
 fn run() -> Result<Value> {
     let args = Args::parse();
-    let store = session(&args.binding, "PFS_STORAGE_AUTH")?;
+    if matches!(args.action, Action::Describe) {
+        let mut report = protocol::describe(
+            "pfs-storage",
+            env!("CARGO_PKG_VERSION"),
+            protocol::Formats::Vault,
+            &["probe", "publish_point", "fetch_point", "replica"],
+        );
+        report["plugin_api"] = json!(API);
+        report["plugins"] = json!(["local", "s3", "webdav"]);
+        report["multipart"] = json!(false);
+        return Ok(report);
+    }
+    let store = session(
+        &args.binding.context("BINDING_REQUIRED")?,
+        "PFS_STORAGE_AUTH",
+    )?;
     match args.action {
+        Action::Describe => unreachable!(),
         Action::Probe { allow_test_writes } => {
             ensure!(allow_test_writes, "ACTIVE_CONSENT_REQUIRED");
             store.probe()
@@ -160,7 +179,7 @@ fn main() {
             }
         }
         Err(e) => {
-            eprintln!("{}", json!({"error":e.to_string()}));
+            eprintln!("{}", protocol::error_report(&e));
             std::process::exit(1)
         }
     }

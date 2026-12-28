@@ -53,6 +53,9 @@ struct Failure: LocalizedError {
   var errorDescription: String? {
     let messages = [
       "SPACE_BUSY": "目录册正由另一进程使用。请稍后重试。",
+      "UNSUPPORTED_SDK_API": "内置核心与桌面版本不兼容。请重新安装完整应用。",
+      "UNSUPPORTED_COMMAND_SCHEMA": "内置核心无法识别此版本的请求。",
+      "UNSUPPORTED_CATALOG": "此版本无法打开该目录册。请保留原件，并使用兼容版本。",
       "SOURCE_OVERLAP": "请选择独立的目录，来源、分类目录和应用数据不能互相嵌套。",
       "NOT_EMPTY": "首次创建分类目录时，请选择一个空文件夹。",
       "STALE_PLAN": "来源或目录册已经变化，请重新扫描并预览。",
@@ -122,7 +125,14 @@ final class Engine: @unchecked Sendable {
         task.standardOutput = output
         task.standardError = output
         task.standardInput = stdIn
-        let data = try body.map { try JSONSerialization.data(withJSONObject: $0) }
+        let data = try body.map { body in
+          var request = body
+          if !restore && args == ["request"] {
+            request["sdk_api"] = 1
+            request["command_schema"] = 1
+          }
+          return try JSONSerialization.data(withJSONObject: request)
+        }
         try task.run()
         self.lock.lock()
         self.process = task
@@ -143,7 +153,10 @@ final class Engine: @unchecked Sendable {
           throw Failure(reason: "恢复库不完整，发现 " + String(failures.count) + " 个缺失或损坏的对象。")
         }
         if task.terminationStatus != 0 {
-          throw Failure(reason: (object as? JSON)?["error"] as? String ?? "任务失败")
+          let failure = object as? JSON
+          let code = failure?["code"] as? String
+          let message = failure?["error"] as? String ?? "任务失败"
+          throw Failure(reason: code == "IO_ERROR" || code == "OPERATION_FAILED" || code == "INVALID_JSON" ? message : code ?? message)
         }
         return object
       }
