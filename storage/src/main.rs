@@ -118,11 +118,16 @@ fn run() -> Result<Value> {
                 "fetch_point",
                 "replica",
                 "sync_package_preview",
+                "s3_multipart",
             ],
         );
         report["plugin_api"] = json!(API);
         report["plugins"] = json!(["local", "s3", "webdav"]);
-        report["multipart"] = json!(false);
+        report["multipart"] = json!({
+            "plugins": ["s3"],
+            "requires_instance_probe": true,
+            "min_ciphertext_bytes": S3_MULTIPART_MIN_BYTES,
+        });
         return Ok(report);
     }
     let store = session(

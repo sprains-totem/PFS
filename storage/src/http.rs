@@ -7,12 +7,12 @@ pub struct Remote {
     base: Url,
     credentials: Option<String>,
 }
-struct Response {
-    status: u16,
+pub(super) struct Response {
+    pub(super) status: u16,
     headers: String,
 }
 impl Response {
-    fn header(&self, k: &str) -> Option<&str> {
+    pub(super) fn header(&self, k: &str) -> Option<&str> {
         self.headers
             .lines()
             .filter_map(|l| l.split_once(':'))
@@ -67,14 +67,26 @@ impl Remote {
         validate(key.trim_end_matches('/'))?;
         Ok(self.base.join(&self.prefixed(key))?)
     }
-    fn prefixed(&self, key: &str) -> String {
+    pub(super) fn prefixed(&self, key: &str) -> String {
         if self.binding.prefix.is_empty() {
             key.into()
         } else {
             format!("{}/{key}", self.binding.prefix)
         }
     }
-    fn call(
+
+    pub(super) fn query_url(&self, key: &str, pairs: &[(&str, &str)]) -> Result<Url> {
+        let mut url = self.target(key)?;
+        {
+            let mut query = url.query_pairs_mut();
+            for (name, value) in pairs {
+                query.append_pair(name, value);
+            }
+        }
+        Ok(url)
+    }
+
+    pub(super) fn call(
         &self,
         url: &Url,
         method: &str,
@@ -132,9 +144,10 @@ impl Remote {
         }
         drop(child.stdin.take());
         let status = child.wait()?;
+        let writes = matches!(method, "PUT" | "POST" | "DELETE");
         ensure!(
             status.success(),
-            if method == "PUT" {
+            if writes {
                 "WRITE_UNKNOWN"
             } else {
                 "RETRY_LATER"
@@ -160,10 +173,10 @@ impl Remote {
             401 | 403 => bail!("PERMISSION_REQUIRED"),
             404 => bail!("NOT_FOUND"),
             412 => bail!("PRECONDITION_FAILED"),
-            409 if method == "PUT" => bail!("WRITE_UNKNOWN"),
+            409 if writes => bail!("WRITE_UNKNOWN"),
             429 => bail!("RATE_LIMITED"),
             507 => bail!("QUOTA"),
-            _ if method == "PUT" => bail!("WRITE_UNKNOWN"),
+            _ if writes => bail!("WRITE_UNKNOWN"),
             _ => bail!("RETRY_LATER"),
         }
     }
@@ -300,6 +313,9 @@ impl Remote {
 impl Store for Remote {
     fn binding(&self) -> &Binding {
         &self.binding
+    }
+    fn multipart_s3(&self) -> Option<&Remote> {
+        (self.binding.plugin == "s3").then_some(self)
     }
     fn location(&self) -> Location {
         let root = if self.binding.prefix.is_empty() {

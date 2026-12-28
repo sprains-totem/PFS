@@ -83,16 +83,18 @@ impl Session {
                 && !exists(store, pfs_core::vault::REPLICA_COMPLETE)?,
             "READ_ONLY_REPLICA"
         );
-        let capabilities = probe(store, Some(PREFIX))?;
+        let mut capabilities = probe(store, Some(PREFIX))?;
         ensure!(capabilities.can_publish, "PUBLISH_DISABLED");
         let mut attempted = false;
         if !exists(store, &key)? {
             attempted = true;
-            match store.create(&key, frozen.path()) {
-                Ok(()) => {}
-                Err(e) if e.to_string() == "PRECONDITION_FAILED" => {}
-                Err(e) => return Err(e),
-            }
+            transfer::create(
+                store,
+                &key,
+                frozen.path(),
+                &state,
+                &mut capabilities.multipart,
+            )?;
         }
         readback(store, &key, &package)?;
         Ok(json!({

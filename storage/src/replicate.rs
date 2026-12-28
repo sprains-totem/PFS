@@ -297,16 +297,18 @@ impl Journal {
     }
 }
 
-fn send(store: &dyn Store, key: &str, file: &Path, journal: &Journal) -> Result<bool> {
+fn send(
+    store: &dyn Store,
+    key: &str,
+    file: &Path,
+    journal: &Journal,
+    capabilities: &mut Option<multipart::Capabilities>,
+) -> Result<bool> {
     if exists(store, key)? {
         return Ok(false);
     }
     journal.record(json!({"key":key,"state":"may_dispatch"}))?;
-    match store.create(key, file) {
-        Ok(()) => Ok(true),
-        Err(e) if e.to_string() == "PRECONDITION_FAILED" => Ok(false),
-        Err(e) => Err(e),
-    }
+    transfer::create(store, key, file, &journal.base, capabilities)
 }
 
 impl Session {
@@ -468,12 +470,13 @@ impl Session {
             let flags = tempfile::NamedTempFile::new()?;
             fs::write(flags.path(), plan.bytes()?)?;
             report["stage"] = json!("intent");
-            send(to, INTENT, flags.path(), &journal)?;
+            let mut multipart = None;
+            send(to, INTENT, flags.path(), &journal, &mut multipart)?;
             ensure!(
                 read_flag(to, INTENT)?.as_ref() == Some(plan),
                 "REPLICA_PLAN_CHANGED"
             );
-            send(to, HEADER, header.path(), &journal)?;
+            send(to, HEADER, header.path(), &journal, &mut multipart)?;
             read_header(to, &key, Some(&plan.header))?;
             report["stage"] = json!("objects");
             let mut created = 0;
@@ -482,7 +485,9 @@ impl Session {
                 if !exists(to, &name)? {
                     let cipher = download(from, &name, obj.cipher_size)?;
                     vault.verify_cipher_file(obj, cipher.path())?;
-                    created += usize::from(send(to, &name, cipher.path(), &journal)?);
+                    let result = send(to, &name, cipher.path(), &journal, &mut multipart);
+                    report["capabilities"]["multipart"] = serde_json::to_value(&multipart)?;
+                    created += usize::from(result?);
                 }
                 let cipher = download(to, &name, obj.cipher_size)?;
                 vault.verify_cipher_file(obj, cipher.path())?;
@@ -492,7 +497,9 @@ impl Session {
                 let name = point_name(p);
                 if !exists(to, &name)? {
                     let (input, _, _) = open_manifest(from, &vault, p, Some(hash))?;
-                    send(to, &name, input.path(), &journal)?;
+                    let result = send(to, &name, input.path(), &journal, &mut multipart);
+                    report["capabilities"]["multipart"] = serde_json::to_value(&multipart)?;
+                    result?;
                 }
                 open_manifest(to, &vault, p, Some(hash))?;
             }
@@ -506,7 +513,7 @@ impl Session {
                     .eq(inventory.objects.keys()),
                 "REPLICA_OBJECT_SET_CHANGED"
             );
-            send(to, COMPLETE, flags.path(), &journal)?;
+            send(to, COMPLETE, flags.path(), &journal, &mut multipart)?;
             ensure!(
                 require_readable(to)?.as_ref() == Some(plan),
                 "REPLICA_PLAN_CHANGED"

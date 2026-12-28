@@ -112,9 +112,15 @@ def test(plugin, root, minio=None):
                                        "prefix": "test", "region": REGION}))
         cmd = [BIN / "pfs-storage", "--binding", binding]
         report = run(*cmd, "probe", "--allow-test-writes")
-        print(plugin, {k: report[k] for k in ["range","conditional","discovery","readback","can_publish"]}, flush=True)
+        print(plugin, {k: report[k] for k in ["range","conditional","discovery","readback","can_publish","multipart"]}, flush=True)
         assert report["readback"] and report["discovery"] and not report["delete"]
-        assert sorted(run(*cmd, "list", "probe/", "--limit", "1")) == sorted(report["residual"])
+        expected = set(report["residual"])
+        listed = set(run(*cmd, "list", "probe/", "--limit", "1"))
+        possible = set((report["multipart"] or {}).get("residual", []))
+        assert expected <= listed <= expected | possible
+        if minio is not None:
+            assert report["multipart"]["supported"], report
+            assert possible <= listed
         if plugin == "webdav" or minio is not None:
             denied = subprocess.run([*cmd, "list", "probe/"], env={}, capture_output=True)
             assert denied.returncode != 0

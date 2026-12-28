@@ -164,3 +164,15 @@ pub fn private_dir(p: &Path) -> Result<PathBuf> {
     ensure!(fs::symlink_metadata(p)?.is_dir(), "INVALID_ROOT");
     Ok(p.canonicalize()?)
 }
+
+/// Release an acquired flock explicitly after the catalog closes. A child
+/// forked by a different thread may briefly inherit the file description
+/// before close-on-exec runs, which can otherwise extend the lock's lifetime.
+#[cfg(feature = "catalog")]
+struct OwnerLock(File);
+#[cfg(feature = "catalog")]
+impl Drop for OwnerLock {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}

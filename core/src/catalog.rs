@@ -7,7 +7,7 @@ use std::io::BufReader;
 pub struct Catalog {
     pub(crate) db: Connection,
     pub home: PathBuf,
-    _lock: File,
+    _lock: OwnerLock,
 }
 #[derive(Default, Serialize, Debug)]
 pub struct Scan {
@@ -48,6 +48,7 @@ impl Catalog {
             }
             return Err(error.into());
         }
+        let lock = OwnerLock(lock);
         let path = home.join("index.sqlite");
         let db = Connection::open_with_flags(
             &path,

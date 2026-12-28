@@ -28,6 +28,10 @@ impl Watch {
             root,
             Path::new(&format!("staging/transfer/{ident}")),
         )?)?;
+        // Ensure the full staging path survives before any remote request.
+        for dir in dir.ancestors().take(4) {
+            File::open(dir)?.sync_all()?;
+        }
         let path = safe_child(&dir, Path::new("ticket.json"))?;
         if !path.try_exists()? {
             let result = publish(&path, |f| Ok(serde_json::to_writer(f, ticket)?));
@@ -310,7 +314,7 @@ pub(super) fn download(store: &dyn Store, key: &str, max: u64) -> Result<tempfil
     ensure!(tmp.as_file().metadata()?.len() == size, "SHORT_READ");
     Ok(tmp)
 }
-fn scratch() -> Result<tempfile::NamedTempFile> {
+pub(super) fn scratch() -> Result<tempfile::NamedTempFile> {
     Ok(tempfile::NamedTempFile::new_in(
         std::env::temp_dir().canonicalize()?,
     )?)
@@ -322,6 +326,31 @@ pub(super) fn exists(store: &dyn Store, key: &str) -> Result<bool> {
         Err(e) => Err(e),
     }
 }
+
+/// Active capability validation is done once per invocation, at the first
+/// large upload. Small objects retain their separate compatibility gate.
+pub(super) fn create(
+    store: &dyn Store,
+    key: &str,
+    input: &Path,
+    state: &Path,
+    capabilities: &mut Option<multipart::Capabilities>,
+) -> Result<bool> {
+    if multipart::needed(store, input.metadata()?.len()) {
+        if capabilities.is_none() {
+            *capabilities = Some(multipart::probe(
+                store.multipart_s3().context("MULTIPART_UNSUPPORTED")?,
+            )?);
+        }
+        return multipart::create(store, key, input, state, capabilities.as_ref().unwrap());
+    }
+    match store.create(key, input) {
+        Ok(()) => Ok(true),
+        Err(e) if e.to_string() == "PRECONDITION_FAILED" => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 fn ship(
     store: &dyn Store,
     name: &str,
@@ -333,11 +362,17 @@ fn ship(
     if !exists(store, name)? {
         watch.record(&json!({"state":"may_dispatch","key":name,"time":pfs_core::now(),"binding":report.binding}))?;
         report.attempted.push(name.into());
-        match store.create(name, input) {
-            Ok(()) => report.created += 1,
-            Err(e) if e.to_string() == "PRECONDITION_FAILED" => {}
-            Err(e) => return Err(e),
-        }
+        report.created += usize::from(create(
+            store,
+            name,
+            input,
+            &watch.0,
+            &mut report
+                .capabilities
+                .as_mut()
+                .context("PUBLISH_DISABLED")?
+                .multipart,
+        )?);
     }
     let copy = download(store, name, input.metadata()?.len())?;
     verify(copy.path())

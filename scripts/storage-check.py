@@ -54,7 +54,9 @@ def check(plugin):
             assert report['can_publish'] == report['conditional']
             listing = json.loads(subprocess.check_output([*test,'list','probe/','--limit','2'],
                                                         env={**env,'PFS_STORAGE_AUTH':auth}))
-            assert sorted(report['residual']) == sorted(listing)
+            expected = set(report['residual'])
+            possible = set((report['multipart'] or {}).get('residual', []))
+            assert expected <= set(listing) <= expected | possible
             if server:
                 denied = subprocess.run([*test,'list','probe/'],env=env,capture_output=True)
                 assert denied.returncode != 0

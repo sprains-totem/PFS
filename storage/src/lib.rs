@@ -10,11 +10,13 @@ use std::{
     path::{Path, PathBuf},
 };
 mod http;
+mod multipart;
 mod replicate;
 mod sync_package;
 mod transfer;
 use http::Remote;
 pub use pfs_core::vault::ReplicaPlan;
+pub const S3_MULTIPART_MIN_BYTES: u64 = multipart::THRESHOLD;
 
 pub const API: u32 = 1;
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +61,9 @@ pub struct Stat {
 }
 trait Store {
     fn binding(&self) -> &Binding;
+    fn multipart_s3(&self) -> Option<&Remote> {
+        None
+    }
     fn scope(&self) -> Result<String> {
         let mut b = self.binding().clone();
         b.binding_rev = 0;
@@ -127,7 +132,14 @@ impl Session {
         self.store.list(prefix, limit)
     }
     pub fn probe(&self) -> Result<Value> {
-        Ok(serde_json::to_value(probe(self.store.as_ref(), None)?)?)
+        let store = self.store.as_ref();
+        let mut report = probe(store, None)?;
+        if report.can_publish
+            && let Some(s3) = store.multipart_s3()
+        {
+            report.multipart = Some(multipart::probe(s3)?);
+        }
+        Ok(serde_json::to_value(report)?)
     }
 }
 fn validate(key: &str) -> Result<()> {
@@ -334,6 +346,7 @@ struct Capabilities {
     can_publish: bool,
     residual: Vec<String>,
     errors: Vec<String>,
+    multipart: Option<multipart::Capabilities>,
 }
 fn observed<T>(report: &mut Capabilities, step: &str, result: Result<T>) -> Option<T> {
     match result {
@@ -364,6 +377,7 @@ fn probe(store: &dyn Store, commit_prefix: Option<&str>) -> Result<Capabilities>
         can_publish: false,
         residual: vec![],
         errors: vec![],
+        multipart: None,
     };
     let mut input = tempfile::NamedTempFile::new()?;
     let mut other = tempfile::NamedTempFile::new()?;

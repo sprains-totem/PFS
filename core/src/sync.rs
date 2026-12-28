@@ -279,7 +279,7 @@ pub struct Status {
 
 pub struct Journal {
     db: Connection,
-    _lock: File,
+    _lock: crate::OwnerLock,
 }
 
 struct State {
@@ -402,7 +402,7 @@ fn checked_file(path: &Path, create: bool) -> Result<File> {
     Ok(file)
 }
 
-fn open(dir: &Path, create: bool) -> Result<(Connection, File, String)> {
+fn open(dir: &Path, create: bool) -> Result<(Connection, crate::OwnerLock, String)> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let home = if create {
         private_dir(dir)?
@@ -425,6 +425,7 @@ fn open(dir: &Path, create: bool) -> Result<(Connection, File, String)> {
         }
         return Err(error).context("SYNC_LOCK_FAILED");
     }
+    let lock = crate::OwnerLock(lock);
     let path = home.join("sync.sqlite");
     let file = checked_file(&path, create)?;
     // Device numbers can be renumbered at boot. Inodes and birth timestamps
@@ -434,7 +435,7 @@ fn open(dir: &Path, create: bool) -> Result<(Connection, File, String)> {
         &home,
         file_id(root),
         file_id(file.metadata()?),
-        file_id(lock.metadata()?),
+        file_id(lock.0.metadata()?),
     ))?;
     let db = Connection::open_with_flags(
         path,

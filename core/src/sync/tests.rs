@@ -409,8 +409,17 @@ fn missing_terminal_transaction_leaves_queue_and_does_not_consume_sequence() -> 
         j.receipt(request.op_id)?.unwrap().disposition,
         "pending_publish"
     );
+    let inherited = j._lock.0.try_clone()?;
+    assert_eq!(
+        Journal::open(&path)
+            .err()
+            .context("LOCK_NOT_HELD")?
+            .to_string(),
+        "SYNC_JOURNAL_BUSY"
+    );
     drop(j);
     let mut j = Journal::open(&path)?;
+    drop(inherited);
     j.db.execute_batch("DROP TRIGGER abort_once")?;
     let c = f.adjudicate(&mut j, request.clone())?;
     assert_eq!(c.position()?.seq, 1);
