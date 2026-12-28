@@ -7,6 +7,7 @@ license = "MIT"
 [features]
 default = ["catalog","vault"]
 catalog = ["dep:rusqlite", "dep:fs2", "dep:chrono", "dep:kamadak-exif"]
+sync-crypto = ["catalog","dep:chacha20poly1305","dep:zeroize"]
 vault = ["dep:crypto_secretbox","dep:chacha20poly1305","dep:hkdf","dep:hmac","dep:scrypt","dep:zeroize"]
 
 [dependencies]

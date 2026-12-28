@@ -800,7 +800,9 @@ dependencies = [
  "anyhow",
  "clap",
  "pfs-core",
+ "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]

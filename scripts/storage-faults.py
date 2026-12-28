@@ -68,6 +68,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.server.mode == "objects-uncertain" and "/objects/" in self.key:
             self.close_connection = True
             return
+        if self.server.mode == "sync-uncertain" and "/sync-v1/" in self.key and "/sync-v1/probe-" not in self.key:
+            self.close_connection = True
+            return
         if self.server.mode == "commit-uncertain" and "/points/" in self.key and not canary:
             self.close_connection = True
             return

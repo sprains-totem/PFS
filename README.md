@@ -74,3 +74,7 @@ target/release/pfs-restore --vault /path/to/empty-vault --key /separate/location
 ## Android
 
 Android 调试包支持按系统授权只读浏览文件夹、照片与视频。可独立构建。见 [Android 安装、权限和回归记录](docs/android.md)。
+
+## 跨设备目录日志预览
+
+通过命令行在独立样本目录中演练离线排队、版本冲突、加密传输和手动交接。预览不改动本地原件或桌面目录册。见[同步预览操作与验证](docs/sync-preview.md)。

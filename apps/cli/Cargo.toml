@@ -5,7 +5,9 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
-pfs-core = { workspace = true, features = ["catalog","vault"] }
+pfs-core = { workspace = true, features = ["catalog","vault","sync-crypto"] }
 anyhow.workspace = true
 serde_json.workspace = true
 clap.workspace = true
+serde = "1"
+uuid = "1"

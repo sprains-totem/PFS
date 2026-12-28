@@ -27,6 +27,9 @@ pub use query::*;
 pub mod grants;
 pub use grants::kind;
 pub mod protocol;
+#[cfg(feature = "catalog")]
+pub mod sync;
+pub mod sync_format;
 #[cfg(feature = "vault")]
 pub mod vault;
 

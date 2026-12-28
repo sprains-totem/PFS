@@ -36,6 +36,20 @@ enum Action {
     Stat {
         key: String,
     },
+    /// Transfer an existing encrypted preview bundle without interpreting it.
+    SyncPackagePut {
+        input: PathBuf,
+        /// Directory for persistent, target-bound transfer state.
+        #[arg(long)]
+        state: PathBuf,
+        #[arg(long)]
+        allow_test_writes: bool,
+    },
+    /// Verify the exact ciphertext digest and install a new local package.
+    SyncPackageGet {
+        package: String,
+        output: PathBuf,
+    },
     /// Upload one immutable, already-captured point and authenticate the target readback.
     Publish {
         vault: PathBuf,
@@ -98,7 +112,13 @@ fn run() -> Result<Value> {
             "pfs-storage",
             env!("CARGO_PKG_VERSION"),
             protocol::Formats::Vault,
-            &["probe", "publish_point", "fetch_point", "replica"],
+            &[
+                "probe",
+                "publish_point",
+                "fetch_point",
+                "replica",
+                "sync_package_preview",
+            ],
         );
         report["plugin_api"] = json!(API);
         report["plugins"] = json!(["local", "s3", "webdav"]);
@@ -117,6 +137,17 @@ fn run() -> Result<Value> {
         }
         Action::List { prefix, limit } => Ok(json!(store.list(&prefix, limit)?)),
         Action::Stat { key } => Ok(json!(store.stat(&key)?)),
+        Action::SyncPackagePut {
+            input,
+            state,
+            allow_test_writes,
+        } => {
+            ensure!(allow_test_writes, "ACTIVE_CONSENT_REQUIRED");
+            store.upload_sync_package(&input, &state)
+        }
+        Action::SyncPackageGet { package, output } => {
+            store.download_sync_package(&package, &output)
+        }
         Action::Publish {
             vault,
             key,

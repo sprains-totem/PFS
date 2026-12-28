@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 use pfs_core::{Catalog, Filter, protocol};
 use serde_json::{Value, json};
 use std::{io::Read, path::PathBuf};
+mod sync_preview;
 
 #[derive(Parser)]
 #[command(version, about = "PFS · 个人数据空间 | 输出 UTF-8 JSON")]
@@ -16,6 +17,8 @@ struct Args {
 #[derive(Subcommand)]
 enum Command {
     Describe,
+    /// 在独立目录中运行跨端目录日志预览，不写入原位目录册
+    SyncPreview(sync_preview::Args),
     /// 在空目录初始化独立的加密恢复库。密钥文件必须在来源与恢复库之外
     VaultInit {
         vault: PathBuf,
@@ -142,7 +145,7 @@ fn request() -> Result<Value> {
 fn run() -> Result<Value> {
     let args = Args::parse();
     if matches!(args.command, Command::Describe) {
-        return Ok(protocol::describe(
+        let mut description = protocol::describe(
             "pfs",
             env!("CARGO_PKG_VERSION"),
             protocol::Formats::CatalogAndVault,
@@ -155,8 +158,14 @@ fn run() -> Result<Value> {
                 "archive_queue",
                 "vault",
                 "request",
+                "sync_preview",
             ],
-        ));
+        );
+        description["sync_log_preview"] = json!(pfs_core::sync::LOG_FORMAT);
+        return Ok(description);
+    }
+    if let Command::SyncPreview(sync) = args.command {
+        return sync_preview::run(sync);
     }
     let request = if matches!(args.command, Command::Request) {
         let r = request()?;
@@ -250,7 +259,7 @@ fn run() -> Result<Value> {
                 _ => bail!("INVALID_COMMAND"),
             }
         }
-        Command::Describe => unreachable!(),
+        Command::Describe | Command::SyncPreview(_) => unreachable!(),
     })
 }
 fn main() {

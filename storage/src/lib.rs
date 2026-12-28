@@ -11,6 +11,7 @@ use std::{
 };
 mod http;
 mod replicate;
+mod sync_package;
 mod transfer;
 use http::Remote;
 pub use pfs_core::vault::ReplicaPlan;
