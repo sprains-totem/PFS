@@ -21,7 +21,7 @@ fn main() -> anyhow::Result<()> {
     let enriched = if args.enrich { c.enrich()? } else { 0 };
     println!(
         "{}",
-        json!({"scan":scan,"enriched":enriched,"archive":c.reconcile()?})
+        json!({"scan":scan,"enriched":enriched,"archive_queue":c.run_archive()?,"archive":c.reconcile()?})
     );
     Ok(())
 }

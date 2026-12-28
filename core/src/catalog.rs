@@ -50,7 +50,7 @@ impl Catalog {
         )?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            version == 1
+            matches!(version, 1 | 2)
                 || version == 0
                     && db.query_row("SELECT count(*) FROM sqlite_master", [], |r| r
                         .get::<_, i64>(0))?
@@ -58,9 +58,12 @@ impl Catalog {
             "UNSUPPORTED_CATALOG"
         );
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32768")?;
-        if version == 0 {
+        if version < 2 {
             let tx = db.unchecked_transaction()?;
-            tx.execute_batch(include_str!("schema.sql"))?;
+            if version == 0 {
+                tx.execute_batch(include_str!("schema.sql"))?;
+            }
+            tx.execute_batch(include_str!("archive_queue.sql"))?;
             tx.commit()?;
         }
         db.execute(
@@ -148,6 +151,7 @@ impl Catalog {
                 self.walk(&root, generation, &mut out, &mut control)?;
             }
             self.refresh()?;
+            self.queue_archive_observations(true, None)?;
             tx.commit()?;
             self.hash_candidates(generation, &mut out, &mut control)?;
             Ok(())
@@ -402,6 +406,7 @@ impl Catalog {
         }
         if count > 0 {
             self.refresh()?;
+            self.baseline_archive_observations()?;
         }
         tx.commit()?;
         Ok(count)

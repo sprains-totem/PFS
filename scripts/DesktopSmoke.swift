@@ -46,6 +46,31 @@ import SwiftUI
     model.report()
     wait { model.sheet == "report" }
     precondition((model.duplicates?["groups"] as? [JSON])?.count == 1)
-    print("PASS desktop launch, IPC, facets, selection, search, report")
+    model.sheet = nil
+    let target = URL(fileURLWithPath: args[1]).deletingLastPathComponent().appendingPathComponent("分类")
+    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+    let source = model.sources.first!
+    model.preview(["op": "archive-enable", "source": source.id, "target": target.path, "by": "kind"])
+    wait { model.confirmation != nil }
+    let approval = model.confirmation!
+    precondition(approval.title.contains("增量归档"))
+    model.confirmation = nil
+    approval.accept()
+    wait { model.archives.first?.state == "ready" }
+    precondition(try! FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty)
+    let newFile = URL(fileURLWithPath: source.path).appendingPathComponent("增量报告.pdf")
+    try Data("test bytes".utf8).write(to: newFile)
+    model.run(["scan"], "正在扫描")
+    wait { model.archives.first?.cursor == 1 }
+    let output = target.appendingPathComponent("文档/增量报告.pdf")
+    let actual = try Data(contentsOf: output)
+    precondition(actual == Data("test bytes".utf8))
+    try FileManager.default.removeItem(at: output)
+    model.run(["scan"], "正在扫描")
+    wait { model.archives.first?.cursor == 2 }
+    precondition(!FileManager.default.fileExists(atPath: output.path))
+    model.sheet = "archive-rules"
+    wait { model.sheet == "archive-rules" }
+    print("PASS desktop launch, IPC, facets, selection, search, report, archive approval and no backfill")
   }
 }

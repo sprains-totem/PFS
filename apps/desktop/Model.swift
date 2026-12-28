@@ -59,6 +59,19 @@ struct Failure: LocalizedError {
       "SOURCE_OFFLINE": "来源离线，请重新连接后扫描。",
       "PERMISSION_REQUIRED": "当前范围无法访问文件，请重新授权。",
       "NEEDS_REVIEW": "有未完成的归档操作，请先核对已有入口。",
+      "SOURCE_ROOT_CHANGED": "工作来源已被替换，请核对原目录。",
+      "SOURCE_UNAVAILABLE_OR_PROTECTED": "工作文件无法访问，或者属于受保护的备份。",
+      "CROSS_VOLUME": "自动归档需要位于同一卷中的工作来源和目标目录。",
+      "SHARING_BOUNDARY_CHANGED": "工作来源与分类目录的所有者或共享权限不匹配。",
+      "UNSUPPORTED_ACL": "该路径存在额外的访问控制规则，已停止建链。",
+      "ACL_UNAVAILABLE": "无法读取路径的访问控制规则，已停止建链。",
+      "UNSUPPORTED_FILESYSTEM": "该文件系统无法确认支持安全的本地硬链接归档。",
+      "DIRECTORY_UNAVAILABLE": "目录无法访问，请核对是否移走或失去访问权限。",
+      "ARCHIVE_BASELINE_MISSING": "归档基线不完整，已停止写入。",
+      "ARCHIVE_EVENT_GAP": "归档记录缺失，已停止写入。",
+      "ARCHIVE_CHECKPOINT_INVALID": "归档进度与历史记录不一致，已停止写入。",
+      "ENTRY_NOT_CONFIRMED": "无法确认上次建链是否完成，系统不会补建此入口。",
+      "ARCHIVE_TASK_CHANGED": "归档队列已变化，请刷新后再核对。",
       "BUCKET_CHANGED": "分类目录已被移动或替换，已暂停写入。",
       "RULE_UNAVAILABLE": "规则所需的属性、集合或来源暂时不可用。",
       "ROOT_CHANGED": "目录身份已改变，未自动接管同名路径。",
@@ -146,6 +159,10 @@ final class Engine: @unchecked Sendable {
   var recoveryArguments: [String] = []
 
   @Published var sources: [Source] = []
+  @Published var archives: [ArchiveRule] = []
+  @Published var archiveSource: Source?
+  @Published var archiveField = "kind"
+  @Published var archiveSkip: ArchiveRule?
   @Published var assets: [Asset] = []
   @Published var sets: [Saved] = []
   @Published var summary: JSON = [:]
@@ -190,6 +207,8 @@ final class Engine: @unchecked Sendable {
           [Asset].self, from: JSONSerialization.data(withJSONObject: page["items"] ?? []))
         self.sources = try decode.decode(
           [Source].self, from: JSONSerialization.data(withJSONObject: data["roots"] ?? []))
+        self.archives = try decode.decode(
+          [ArchiveRule].self, from: JSONSerialization.data(withJSONObject: data["archives"] ?? []))
         self.sets = (data["sets"] as? [JSON] ?? []).compactMap { v in
           guard let name = v["name"] as? String, let id = v["id"] as? String else { return nil }
           return Saved(id: id, name: name, rule: v["rule"] as? JSON)
@@ -270,6 +289,11 @@ final class Engine: @unchecked Sendable {
         } else {
           self.status = "操作已完成"
         }
+        let queue = (scan["archive_queue"] as? [JSON]) ?? (reply["archive_queue"] as? [JSON]) ?? []
+        let writes = queue.reduce(0) { $0 + ($1["created"] as? Int ?? 0) }
+        let blocked = queue.filter { $0["state"] as? String == "needs_review" }.count
+        if writes > 0 { self.status += " · 新建 \(writes) 个分类入口" }
+        if blocked > 0 { self.status += " · \(blocked) 条归档规则待核对" }
         after?()
       } catch { self.error = error.localizedDescription }
       self.load()
@@ -297,6 +321,11 @@ final class Engine: @unchecked Sendable {
             body:
               "跳过 \(effects["skipped"] ?? 0) 项。分类入口和原文件共享字节，在任一处直接编辑都会改变其他入口。硬链接不能用作备份。\n\n\(sample)",
             button: "创建入口", accept: commit)
+        } else if intent["op"] as? String == "archive-enable" {
+          self.confirmation = Confirmation(
+            title: "启用增量归档？",
+            body: "此后扫描或更正分类时，可为新分类创建同卷硬链接。已知文件不会在启用时补建。分类入口和原件共享字节，编辑会影响两个位置。",
+            button: "启用", accept: commit)
         } else if confirm {
           self.confirmation = Confirmation(
             title: "确认保存当前筛选？", body: "当前命中 \(effects["count"] ?? 0) 个文件。此操作只保存整理关系。", button: "保存",

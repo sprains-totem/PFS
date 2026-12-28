@@ -67,6 +67,12 @@ struct Sidebar: View {
             .contextMenu {
               Text(src.label)
               if src.status == "online" {
+                if src.role == "work" {
+                  Button("启用增量归档…") {
+                    space.archiveSource = src
+                    space.sheet = "archive-enable"
+                  }
+                }
                 Button("新建加密恢复库…") { space.capture(src, new: true) }
                 Button("保存恢复点…") { space.capture(src, new: false) }
               }
@@ -181,6 +187,7 @@ struct Library: View {
             Button("浏览恢复点与还原…") { space.history() }
             Button("查看来源查重报告") { space.report() }
             Button("保存当前筛选…") { space.sheet = "save" }
+            Button("管理增量归档…") { space.sheet = "archive-rules" }
             Menu("生成本地分类目录") {
               ForEach(["kind", "year", "place"], id: \.self) { key in
                 Button("按" + (dimensions[key] ?? key) + "…") {
@@ -242,6 +249,10 @@ struct Library: View {
       ) {
         if space.sheet == "history" {
           HistoryView()
+        } else if space.sheet == "archive-rules" {
+          ArchiveRulesView()
+        } else if space.sheet == "archive-enable", let source = space.archiveSource {
+          ArchiveSetupView(source: source)
         } else if space.sheet == "report" {
           ReportView()
         } else {

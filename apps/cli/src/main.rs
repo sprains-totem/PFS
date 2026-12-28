@@ -43,6 +43,24 @@ enum Command {
     Jobs,
     Collections,
     Reconcile,
+    /// 查看自动归档规则，以及登记和完成的连续进度
+    ArchiveStatus,
+    /// 按顺序运行已启用的本地归档队列
+    ArchiveRun,
+    /// 暂停一条规则，保留其基线、队列及现有入口
+    ArchivePause {
+        rule: String,
+    },
+    /// 重新扫描并恢复规则，暂停期间观察到的分类不补建
+    ArchiveResume {
+        rule: String,
+    },
+    /// 保留基线并跳过已核对的首个未完成任务
+    ArchiveSkip {
+        rule: String,
+        sequence: i64,
+        task: i64,
+    },
     Query {
         #[arg(default_value = "{}")]
         filter: String,
@@ -85,11 +103,17 @@ fn run() -> Result<Value> {
     };
     if matches!(args.command, Command::Describe) {
         return Ok(
-            json!({"sdk_api":1,"schema":1,"catalog":1,"features":["local","facets","sha256","collections","archive","vault"],"delete":false}),
+            json!({"sdk_api":1,"schema":2,"catalog":2,"features":["local","facets","sha256","collections","archive","archive_queue","vault"],"delete":false}),
         );
     }
     let c = Catalog::open(&home)?;
-    let scan = || c.scan(|_| Ok(()));
+    let scan = || -> Result<Value> {
+        let scan = c.scan(|_| Ok(()))?;
+        let archives = c.run_archive()?;
+        let mut report = serde_json::to_value(scan)?;
+        report["archive_queue"] = json!(archives);
+        Ok(report)
+    };
     Ok(match args.command {
         Command::VaultInit { vault, key } => {
             c.guard_output(&vault.canonicalize()?)?;
@@ -109,12 +133,21 @@ fn run() -> Result<Value> {
             c.disable(&root)?;
             json!({"ok":true})
         }
-        Command::Scan => json!(scan()?),
-        Command::Enrich => json!({"processed":c.enrich()?}),
+        Command::Scan => scan()?,
+        Command::Enrich => json!({"processed":c.enrich()?,"archive_queue":c.run_archive()?}),
         Command::Sources => json!(c.sources()?),
         Command::Jobs => json!(c.jobs()?),
         Command::Collections => json!(c.collections()?),
         Command::Reconcile => json!(c.reconcile()?),
+        Command::ArchiveStatus => c.archive_status()?,
+        Command::ArchiveRun => json!(c.run_archive()?),
+        Command::ArchivePause { rule } => c.pause_archive(&rule)?,
+        Command::ArchiveResume { rule } => c.resume_archive(&rule)?,
+        Command::ArchiveSkip {
+            rule,
+            sequence,
+            task,
+        } => c.skip_archive_task(&rule, sequence, task)?,
         Command::Query {
             filter,
             cursor,
@@ -133,12 +166,24 @@ fn run() -> Result<Value> {
             let asset = r["asset"].as_str().unwrap_or_default();
             match r["action"].as_str().unwrap_or_default() {
                 "list" => {
-                    json!({"page":c.query(&filter,r["cursor"].as_str(),100)?,"summary":c.facets(&filter)?,"roots":c.sources()?,"sets":c.collections()?})
+                    json!({"page":c.query(&filter,r["cursor"].as_str(),100)?,"summary":c.facets(&filter)?,"roots":c.sources()?,"sets":c.collections()?,"archives":c.archive_status()?})
                 }
                 "details" => c.details(asset, filter.root.as_deref())?,
                 "original" => json!({"path":c.original_in(asset,filter.root.as_deref())?}),
                 "preview" => c.preview(&r["intent"])?,
                 "commit" => c.commit(r["plan"].as_str().context("UNKNOWN_PLAN")?)?,
+                "archive-run" => json!({"archive_queue":c.run_archive()?}),
+                "archive-pause" => {
+                    c.pause_archive(r["rule"].as_str().context("UNKNOWN_ARCHIVE_RULE")?)?
+                }
+                "archive-resume" => {
+                    c.resume_archive(r["rule"].as_str().context("UNKNOWN_ARCHIVE_RULE")?)?
+                }
+                "archive-skip" => c.skip_archive_task(
+                    r["rule"].as_str().context("UNKNOWN_ARCHIVE_RULE")?,
+                    r["seq"].as_i64().context("ARCHIVE_TASK_CHANGED")?,
+                    r["task"].as_i64().context("ARCHIVE_TASK_CHANGED")?,
+                )?,
                 "duplicates" => json!(c.duplicates(filter.root.as_deref())?),
                 _ => bail!("INVALID_COMMAND"),
             }

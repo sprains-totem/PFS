@@ -12,5 +12,5 @@ done
 cp target/PFS.iconset/icon_256x256.png "$tmp/旅行影像/杭州西湖.jpg"
 cp "$tmp/旅行影像/住宿发票.pdf" "$tmp/旅行影像/住宿发票-副本.pdf"
 "$exe/pfs-engine" --home "$tmp/index" add "$tmp/旅行影像"
-swiftc -module-cache-path target/swift-cache -o "$exe/PFS" apps/desktop/{Library,Model,Inspector,History,Preview}.swift scripts/DesktopSmoke.swift
+swiftc -module-cache-path target/swift-cache -o "$exe/PFS" apps/desktop/{Library,Model,Inspector,History,Preview,Archive}.swift scripts/DesktopSmoke.swift
 "$exe/PFS" "$tmp/index" "$PWD/target/desktop-preview.png"

@@ -1,6 +1,6 @@
 # PFS 个人数据空间
 
-本地优先的 macOS 文件目录册。保留真实路径，按类型、日期、地点、文件名和集合交叉浏览。仅在明确预览并提交后，在单独的同卷目录中创建硬链接。
+本地优先的 macOS 文件目录册。保留真实路径，按类型、日期、地点、文件名和集合交叉浏览。预览并确认后，可以手动归档，也可以对指定来源启用增量归档。两者都在单独的同卷目录中创建硬链接。
 
 ## 启动
 
@@ -14,7 +14,8 @@ open dist/PFS.app
 通过左侧「来源」添加目录。点选文件查看已知路径、日期依据、保护状态与集合关系。右上角菜单可重新扫描、提取 EXIF 拍摄日期、查看精确重复报告和预览分类目录。对来源点右键可停止索引。目录册默认位于系统用户目录下的 `Library/Application Support/PFS`，不应放进被扫描目录。
 
 - 来源默认只读。跳过隐藏项、符号链接、非普通文件和脱机占位。查重按设备号、文件标识、创建代次归并，按长度分桶后核对完整 SHA-256。报告不执行清理。
-- 分类目录首次须为空，选择和来源独立的同卷目录。硬链接共享内容，直接写入会影响所有入口。移除已发布入口后重扫不会补回。被替换的分类入口只报告分裂。当前仅提供手动预览。
+- 分类目录首次须为空，选择和来源独立的同卷目录。硬链接共享内容，直接写入会影响所有入口。移除已发布入口后重扫不会补回。被替换的分类入口只报告分裂。
+- 在右上角菜单中启用或管理「增量归档」。每条规则绑定一个在线工作来源，按类型、年份或地点追加。启用前已收录的分类只记入基线。暂停保留待办，恢复前先扫描，暂停期间看到的分类不会补建。若标为「待核对」，先检查路径、权限和磁盘状态，再重试或明确略过当前任务。
 - 文件名、路径、标签和索引是本机私有数据，SQLite 未额外加密，请使用受保护账户和 FileVault。索引不含可恢复原件。
 - 使用原生 SwiftUI 和 Rust 核心，本地运行无需服务。桌面应用采用本地临时签名，未公证。
 
@@ -31,9 +32,15 @@ target/release/pfs duplicates
 target/release/pfs preview '{"op":"archive","target":"/path/to/new-directory","by":"kind","filter":{}}'
 target/release/pfs commit PLAN_UUID
 target/release/pfs reconcile
+target/release/pfs preview '{"op":"archive-enable","target":"/path/to/empty-directory","source":"SOURCE_UUID","by":"kind"}'
+target/release/pfs commit PLAN_UUID
+target/release/pfs archive-status
+target/release/pfs archive-pause RULE_UUID
+target/release/pfs archive-resume RULE_UUID
+target/release/pfs archive-run
 ```
 
-用 `--home DIR` 选用独立目录册。预览 10 分钟有效，目录册变化后需重新预览。重复提交返回原回执。Worker 执行单轮扫描，独占同一目录册的写锁。
+用 `--home DIR` 选用独立目录册。预览 10 分钟有效，目录册变化后需重新预览。重复提交返回原回执。Worker 执行单轮扫描及已启用的增量归档，独占同一目录册的写锁。
 
 ## 验证
 

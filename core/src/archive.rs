@@ -1,4 +1,5 @@
 use super::*;
+use crate::link_scope;
 use anyhow::{Context, bail};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
@@ -13,7 +14,7 @@ struct Link {
     bucket: String,
     stamp: Stamp,
 }
-fn safe_name(s: &str) -> String {
+pub(crate) fn safe_name(s: &str) -> String {
     let name: String = s
         .nfc()
         .map(|c| {
@@ -34,7 +35,7 @@ fn safe_name(s: &str) -> String {
         result
     }
 }
-fn disambiguate(name: &str, suffix: &str) -> String {
+pub(crate) fn disambiguate(name: &str, suffix: &str) -> String {
     if let Some((stem, ext)) = name.rsplit_once('.') {
         format!("{stem}~{suffix}.{ext}")
     } else {
@@ -47,6 +48,10 @@ impl Catalog {
         let op = request["op"].as_str().context("INVALID_COMMAND")?;
         let mut effect = json!({"count":1,"writes_source":false});
         let intent = match op {
+            "archive-enable" => {
+                effect = json!({"count":0,"writes_source":false,"shared_writes":true});
+                self.validate_auto_request(request)?
+            }
             "archive" => {
                 let root = Path::new(request["target"].as_str().context("INVALID_DESTINATION")?)
                     .canonicalize()?;
@@ -109,8 +114,20 @@ impl Catalog {
             let rule = action["rule"].as_str().context("INVALID_PLAN")?;
             if state == "preview" {
                 for l in &links {
-                    l.stamp.open(&l.src)?;
-                    ensure!(!l.dest.try_exists()?, "STALE_PLAN");
+                    let f = l.stamp.open(&l.src)?;
+                    let dir = safe_child(root, Path::new(&l.bucket))?;
+                    self.check_bucket(root, &l.bucket, &dir)?;
+                    let boundary = if dir.try_exists()? {
+                        dir.as_path()
+                    } else {
+                        root
+                    };
+                    link_scope::check_link(&f, &l.src, boundary, &l.stamp)?;
+                    ensure!(
+                        fs::symlink_metadata(&l.dest)
+                            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+                        "STALE_PLAN"
+                    );
                 }
                 let tx = self.db.unchecked_transaction()?;
                 ensure!(
@@ -142,7 +159,17 @@ impl Catalog {
             Ok(value)
         } else {
             let tx = self.db.unchecked_transaction()?;
-            let mut result = self.manage(&action)?;
+            let mut result = if action["op"] == "archive-enable" {
+                self.enable_auto_archive(&action)?
+            } else {
+                let result = self.manage(&action)?;
+                if action["op"] == "edit"
+                    && (action.get("place").is_some() || action.get("date").is_some())
+                {
+                    self.queue_archive_observations(false, action["asset"].as_str())?;
+                }
+                result
+            };
             result["plan"] = json!(plan);
             result["state"] = json!("committed_local");
             self.finish(plan, &result)?;
@@ -159,6 +186,14 @@ impl Catalog {
     }
     fn plan_links(&self, root: &Path, rule: &str, filter: &Filter) -> Result<(Vec<Link>, usize)> {
         self.guard_output(root)?;
+        ensure!(
+            self.db.query_row(
+                "SELECT count(*) FROM auto_rules WHERE target=?",
+                [text(root)?],
+                |r| r.get::<_, u64>(0)
+            )? == 0,
+            "AUTOMATIC_ARCHIVE_TARGET"
+        );
         let meta = fs::metadata(root)?;
         let existing: Option<String> = self
             .db
@@ -214,7 +249,16 @@ impl Catalog {
                 [&item.id],
                 |r| row_stamp(r, 0),
             )?;
-            stamp.open(&src)?;
+            let f = stamp.open(&src)?;
+            let boundary = if dir.try_exists()? {
+                dir.as_path()
+            } else {
+                root
+            };
+            if link_scope::check_link(&f, &src, boundary, &stamp).is_err() {
+                skipped += 1;
+                continue;
+            }
             let name = safe_name(&item.name);
             let mut dest = dir.join(&name);
             for len in [8, 16, 36] {
@@ -237,7 +281,7 @@ impl Catalog {
         }
         Ok((links, skipped))
     }
-    fn check_bucket(&self, root: &Path, bucket: &str, dir: &Path) -> Result<()> {
+    pub(crate) fn check_bucket(&self, root: &Path, bucket: &str, dir: &Path) -> Result<()> {
         let known: Option<String> = self
             .db
             .query_row(
@@ -271,8 +315,15 @@ impl Catalog {
         if state == "queued" {
             ensure!(self.db.query_row("SELECT 1 FROM live WHERE asset=? AND path=? AND status='online' AND role='work'",params![l.asset,text(&l.src)?],|_|Ok(())).optional()?.is_some(),"PERMISSION_REQUIRED");
             let f = l.stamp.open(&l.src)?;
+            let boundary = if dir.try_exists()? {
+                dir.as_path()
+            } else {
+                root
+            };
+            link_scope::check_link(&f, &l.src, boundary, &l.stamp)?;
             if !dir.try_exists()? {
-                fs::create_dir(&dir)?;
+                let root_handle = link_scope::open_dir(root)?;
+                link_scope::create_child(&root_handle, root, &link_scope::component(&dir)?)?;
                 self.db.execute(
                     "INSERT INTO buckets VALUES(?,?,?)",
                     params![text(root)?, l.bucket, identity(&fs::metadata(&dir)?)],
@@ -283,9 +334,9 @@ impl Catalog {
                 params![plan, pos],
             )?;
             // A failed or interrupted link is never blindly retried.
-            l.stamp.check(&l.src, &f)?;
-            fs::hard_link(&l.src, &l.dest)?;
-            File::open(&dir)?.sync_all()?;
+            let (from, to) = link_scope::check_link(&f, &l.src, &dir, &l.stamp)?;
+            self.check_bucket(root, &l.bucket, &dir)?;
+            link_scope::hard_link(&from, &l.src, &to, &l.dest)?;
         }
         let current = Stamp::at(&l.dest).context("NEEDS_REVIEW")?;
         ensure!(

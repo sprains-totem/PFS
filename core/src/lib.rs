@@ -13,7 +13,11 @@ use std::{
 #[cfg(feature = "catalog")]
 mod archive;
 #[cfg(feature = "catalog")]
+mod archive_queue;
+#[cfg(feature = "catalog")]
 mod catalog;
+#[cfg(feature = "catalog")]
+mod link_scope;
 #[cfg(feature = "catalog")]
 mod query;
 #[cfg(feature = "catalog")]
