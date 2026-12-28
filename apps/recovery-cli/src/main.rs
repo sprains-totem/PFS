@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use pfs_core::protocol;
-use pfs_core::vault::{ReplicaPlan, Vault};
+use pfs_core::vault::{ReplicaPlan, Vault, offline};
 use serde_json::{Value, json};
 use std::{io::Write, path::PathBuf};
 
@@ -43,6 +43,22 @@ enum Action {
         offset: u64,
         length: usize,
     },
+    /// 打包指定恢复点的密文，单独记录输出中的 trust_code
+    OfflineBundle {
+        point: String,
+        output: PathBuf,
+        #[arg(long = "asset")]
+        assets: Vec<String>,
+        #[arg(long, conflicts_with = "assets")]
+        metadata_only: bool,
+        #[arg(long, default_value_t = offline::MAX_BUNDLE_BYTES)]
+        max_bytes: u64,
+    },
+    /// 按独立校验码核对所有包内密文，无需密钥
+    CheckOfflineBundle {
+        bundle: PathBuf,
+        trust_code: String,
+    },
 }
 fn run() -> Result<Option<Value>> {
     let args = Args::parse();
@@ -51,8 +67,21 @@ fn run() -> Result<Option<Value>> {
             "pfs-restore",
             env!("CARGO_PKG_VERSION"),
             protocol::Formats::Vault,
-            &["inspect", "verify", "export", "read_range", "replica_pin"],
+            &[
+                "inspect",
+                "verify",
+                "export",
+                "read_range",
+                "replica_pin",
+                "offline_bundle",
+            ],
         )));
+    }
+    if let Action::CheckOfflineBundle { bundle, trust_code } = &args.action {
+        offline::verify_bundle(bundle, trust_code, || Ok(()))?;
+        return Ok(Some(
+            json!({"verified": true, "offline_format": offline::OFFLINE_FORMAT}),
+        ));
     }
     let vault = args.vault.context("VAULT_REQUIRED")?;
     let key = args.key.context("KEY_REQUIRED")?;
@@ -64,7 +93,7 @@ fn run() -> Result<Option<Value>> {
     let v = Vault::open_pinned(&vault, &key, plan.as_ref())?;
     Ok(Some(match args.action {
         Action::List => json!(v.list()?),
-        Action::Describe => unreachable!(),
+        Action::Describe | Action::CheckOfflineBundle { .. } => unreachable!(),
         Action::Inspect { point } => json!(v.inspect(&point)?),
         Action::Verify { point } => v.verify(&point)?,
         Action::Export {
@@ -72,6 +101,13 @@ fn run() -> Result<Option<Value>> {
             output,
             expand_links,
         } => v.restore(&point, &output, expand_links)?,
+        Action::OfflineBundle {
+            point,
+            output,
+            assets,
+            metadata_only,
+            max_bytes,
+        } => v.export_offline(&point, &output, &assets, metadata_only, max_bytes)?,
         Action::Read {
             point,
             asset,

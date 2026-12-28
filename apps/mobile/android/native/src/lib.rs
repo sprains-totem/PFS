@@ -1,4 +1,4 @@
-//! JNI bridge for metadata acquired under Android grants.
+//! JNI bridges for Android grants and authenticated offline previews.
 #![cfg(target_os = "android")]
 
 use anyhow::{Context, Result, ensure};
@@ -16,6 +16,7 @@ use std::{
     ptr,
     sync::{Mutex, OnceLock},
 };
+mod offline;
 
 struct Sessions {
     next: i64,
@@ -65,8 +66,13 @@ extern "system" fn Java_org_pfs_mobile_Core_describe(mut env: JNIEnv, _: JClass)
         Ok(protocol::describe(
             "pfs-android",
             env!("CARGO_PKG_VERSION"),
-            protocol::Formats::None,
-            &["granted_index", "metadata_page"],
+            protocol::Formats::Vault,
+            &[
+                "granted_index",
+                "metadata_page",
+                "offline_bundle",
+                "offline_range",
+            ],
         )
         .to_string()),
     )

@@ -21,6 +21,7 @@ const BLOCK_TAG: u64 = 16;
 pub const MAX_READ_BYTES: usize = 16 * 1024 * 1024;
 pub const PUBLISH_OWNER: &str = "pfs.publish-owner.json";
 const MAGIC: &[u8; 8] = b"RCLONE\0\0";
+pub mod offline;
 mod replica;
 use replica::replica_fence;
 pub use replica::{
@@ -94,7 +95,7 @@ pub struct Point {
 pub struct Vault {
     root: PathBuf,
     #[cfg(feature = "catalog")]
-    key_identity: String,
+    key_identity: Option<String>,
     id: String,
     replica: Option<ReplicaPlan>,
     content: XSalsa20Poly1305,
@@ -187,7 +188,24 @@ impl Vault {
                 && !key.canonicalize()?.starts_with(&root),
             "UNSAFE_KEY_FILE"
         );
-        let material = Zeroizing::new(fs::read_to_string(key)?);
+        let stamp = Stamp::from(&m)?;
+        let key = key.canonicalize()?;
+        let mut file = stamp.open(&key)?;
+        let mut material = Zeroizing::new([0; 130]);
+        file.read_exact(&mut *material)?;
+        stamp.check(&key, &file)?;
+        let mut vault = Self::derive_material(root, vault_id, &material[..])?;
+        #[cfg(feature = "catalog")]
+        {
+            vault.key_identity = Some(stamp.key);
+        }
+        #[cfg(not(feature = "catalog"))]
+        let _ = &mut vault;
+        Ok(vault)
+    }
+    fn derive_material(root: PathBuf, vault_id: String, material: &[u8]) -> Result<Self> {
+        ensure!(material.len() == 130, "INVALID_RECOVERY_KEY");
+        let material = std::str::from_utf8(material).context("INVALID_RECOVERY_KEY")?;
         let lines: Vec<_> = material.lines().collect();
         ensure!(
             lines.len() == 2
@@ -219,7 +237,7 @@ impl Vault {
         Ok(Self {
             root,
             #[cfg(feature = "catalog")]
-            key_identity: identity(&m),
+            key_identity: None,
             id: vault_id,
             replica: None,
             content,
@@ -251,7 +269,10 @@ impl Vault {
         stamp: &Stamp,
         known: &BTreeMap<String, Object>,
     ) -> Result<Object> {
-        ensure!(stamp.key != self.key_identity, "KEY_IN_SOURCE");
+        ensure!(
+            stamp.key != *self.key_identity.as_ref().context("READ_ONLY_KEY")?,
+            "KEY_IN_SOURCE"
+        );
         let mut source = stamp.open(path)?;
         let mut stage =
             tempfile::NamedTempFile::new_in(safe_child(&self.root, Path::new("staging"))?)?;
@@ -417,7 +438,7 @@ impl Vault {
             let count = (obj.size - idx * BLOCK).min(BLOCK) as usize + 16;
             file.read_exact(&mut buf[..count])?;
             cipher.update(&buf[..count]);
-            let bytes = self.decrypt_block(obj, idx, &buf[..count])?;
+            let bytes = Zeroizing::new(self.decrypt_block(obj, idx, &buf[..count])?);
             plain.update(&bytes);
             out.write_all(&bytes)?;
         }
@@ -436,30 +457,26 @@ impl Vault {
     }
     pub fn inspect_cipher_manifest(&self, point: &str, path: &Path) -> Result<Point> {
         uuid(point)?;
-        let m = Stamp::at(path)?;
-        ensure!(
-            (40..=512 * 1024 * 1024).contains(&m.size),
-            "INVALID_MANIFEST"
-        );
-        let mut bytes = Vec::new();
-        let mut file = m.open(path)?;
-        (&mut file).take(m.size).read_to_end(&mut bytes)?;
-        m.check(path, &file)?;
-        ensure!(bytes.len() == m.size as usize, "INVALID_MANIFEST");
+        let bytes = read_bounded(path, 40, 512 * 1024 * 1024, "INVALID_MANIFEST")?;
+        self.decode_manifest(point, &bytes)
+    }
+    fn decode_manifest(&self, point: &str, bytes: &[u8]) -> Result<Point> {
+        ensure!(bytes.len() >= 40, "INVALID_MANIFEST");
         if let Some(plan) = &self.replica {
             let expected = plan.point_digest(point)?;
-            ensure!(digest(&bytes) == expected, "REPLICA_MANIFEST_CHANGED");
+            ensure!(digest(bytes) == expected, "REPLICA_MANIFEST_CHANGED");
         }
-        let data = self
-            .metadata
-            .decrypt(
-                XNonce::from_slice(&bytes[..24]),
-                Payload {
-                    msg: &bytes[24..],
-                    aad: &self.aad(point),
-                },
-            )
-            .map_err(|_| anyhow::anyhow!("MANIFEST_AUTH_FAILED"))?;
+        let data = Zeroizing::new(
+            self.metadata
+                .decrypt(
+                    XNonce::from_slice(&bytes[..24]),
+                    Payload {
+                        msg: &bytes[24..],
+                        aad: &self.aad(point),
+                    },
+                )
+                .map_err(|_| anyhow::anyhow!("MANIFEST_AUTH_FAILED"))?,
+        );
         let p: Point = serde_json::from_slice(&data)?;
         ensure!(
             p.id == point && p.format == crate::protocol::VAULT_FORMAT && p.vault_id == self.id,
@@ -579,6 +596,16 @@ impl Vault {
         })?;
         Ok(json!({"point":point,"copies":copies,"links":links,"expanded":expand,"verified":true}))
     }
+}
+
+fn read_bounded(path: &Path, min: u64, max: u64, error: &'static str) -> Result<Vec<u8>> {
+    let m = Stamp::at(path)?;
+    ensure!((min..=max).contains(&m.size), "{error}");
+    let mut file = m.open(path)?;
+    let mut bytes = vec![0; m.size as usize];
+    file.read_exact(&mut bytes)?;
+    m.check(path, &file)?;
+    Ok(bytes)
 }
 
 #[cfg(feature = "catalog")]

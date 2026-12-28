@@ -73,7 +73,7 @@ target/release/pfs-restore --vault /path/to/empty-vault --key /separate/location
 
 ## Android
 
-Android 调试包支持按系统授权只读浏览文件夹、照片与视频。可独立构建。见 [Android 安装、权限和回归记录](docs/android.md)。
+Android 调试包支持按系统授权只读浏览文件夹、照片与视频。也可固定一个经过核验的加密恢复点，在飞行模式下搜索和预览已缓存文件。Android 与恢复 CLI 均可独立构建。见 [Android 安装、离线恢复点和回归记录](docs/android.md)。
 
 ## 跨设备目录日志预览
 

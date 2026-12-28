@@ -105,6 +105,7 @@ class MainActivity : Activity() {
         val sourceButtons = line(content)
         button(sourceButtons, "选择文件夹") { selectFolder() }
         button(sourceButtons, "照片与视频") { selectMedia() }
+        button(sourceButtons, "离线恢复点") { startActivity(Intent(this, OfflineActivity::class.java)) }
         val controls = line(content)
         up = button(controls, "返回上层") { backFolder() }
         button(controls, "刷新") { reload() }
