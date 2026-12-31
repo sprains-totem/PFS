@@ -30,6 +30,13 @@ enum Command {
         vault: PathBuf,
         key: PathBuf,
     },
+    /// 从标准输入读取导入请求。指定来源时复制文件，省略来源时只查询状态
+    Import {
+        vault: PathBuf,
+        key: PathBuf,
+        #[arg(long)]
+        source: Option<PathBuf>,
+    },
     /// 添加只读来源并扫描。备份位置永远优先保护
     Add {
         path: PathBuf,
@@ -97,7 +104,7 @@ enum Command {
     /// 桌面端以标准输入传入一条 JSON 请求，避免将搜索词放入进程参数
     Request,
 }
-fn request() -> Result<Value> {
+fn read_json_request<T: serde::de::DeserializeOwned>() -> Result<T> {
     const MAX_BYTES: usize = 1_048_576;
     let mut raw = Vec::new();
     std::io::stdin()
@@ -105,7 +112,11 @@ fn request() -> Result<Value> {
         .take((MAX_BYTES + 1) as u64)
         .read_to_end(&mut raw)?;
     ensure!(raw.len() <= MAX_BYTES, "REQUEST_TOO_LARGE");
-    let r: Value = serde_json::from_slice(&raw)?;
+    Ok(serde_json::from_slice(&raw)?)
+}
+
+fn request() -> Result<Value> {
+    let r: Value = read_json_request()?;
     for (field, version) in [
         ("sdk_api", protocol::SDK_API),
         ("command_schema", protocol::COMMAND_SCHEMA),
@@ -157,6 +168,7 @@ fn run() -> Result<Value> {
                 "archive",
                 "archive_queue",
                 "vault",
+                "vault_import",
                 "request",
                 "sync_preview",
             ],
@@ -170,6 +182,7 @@ fn run() -> Result<Value> {
                 "sha256",
                 "collections",
                 "vault",
+                "vault_import",
                 "request"
             ]);
         }
@@ -208,6 +221,16 @@ fn run() -> Result<Value> {
         Command::Capture { root, vault, key } => {
             c.guard_key(&key)?;
             c.capture(&root, &pfs_core::vault::Vault::open(&vault, &key)?)?
+        }
+        Command::Import { vault, key, source } => {
+            let spec = read_json_request()?;
+            c.guard_key(&key)?;
+            c.guard_output(&pfs_core::platform::canonical(&vault)?)?;
+            let vault = pfs_core::vault::Vault::open(&vault, &key)?;
+            match source {
+                Some(path) => json!(c.import_file(&vault, &spec, &path)?),
+                None => json!(vault.import_status(&spec)?.context("UNKNOWN_IMPORT")?),
+            }
         }
         Command::Add { path, backup } => {
             let root = c.attach(&path, backup)?;

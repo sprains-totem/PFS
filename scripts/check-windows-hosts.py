@@ -1,14 +1,16 @@
 """Check Windows capabilities and native filesystem behavior on synthetic NTFS data."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import uuid
 
 
-def run(*args, error=None):
-    result = subprocess.run(args, capture_output=True, timeout=45)
+def run(*args, error=None, body=None):
+    result = subprocess.run(args, input=body, capture_output=True, timeout=45)
     assert result.returncode == (1 if error else 0), (args, result.stderr, result.stdout)
     data = json.loads(result.stderr if error else result.stdout)
     if error:
@@ -58,8 +60,21 @@ def main(bins):
         output.mkdir()
         run(*c, "vault-init", vault, key)
         point = run(*c, "capture", report["root"], vault, key)["point"]
+        imported = root / "私有导入.bin"
+        imported.write_bytes(b"Windows managed import")
+        request = {
+            "op_id": str(uuid.uuid4()), "source_id": str(uuid.uuid4()),
+            "name": "导入副本.bin", "sha256": hashlib.sha256(imported.read_bytes()).hexdigest(),
+            "size": imported.stat().st_size,
+        }
+        receipt = run(*c, "import", vault, key, "--source", imported,
+                      body=json.dumps(request, ensure_ascii=False).encode())
+        assert receipt["status"] == "committed_local"
+        imported.unlink()
+        assert run(*c, "import", vault, key, body=json.dumps(request).encode()) == receipt
         recovery = (restore, "--vault", vault, "--key", key)
         assert run(*recovery, "verify", point)["verified"]
+        assert run(*recovery, "verify", receipt["point"])["verified"]
         run(*recovery, "export", point, output, error="EXPAND_LINKS_REQUIRED")
         assert not list(output.iterdir())
         run(*recovery, "export", point, output, "--expand-links")
@@ -70,7 +85,7 @@ def main(bins):
         # An unexpected ACL grant must block re-opening the private directory.
         subprocess.run(["icacls", str(private), "/grant", "*S-1-1-0:(R)"], check=True)
         run(cli, "--home", private, "sources", error="INSECURE_WINDOWS_ACL")
-    print("PASS NTFS identity, worker scan, archive and storage refusal, private recovery and ACL rejection")
+    print("PASS NTFS identity, worker scan, archive and storage refusal, managed import, private recovery and ACL rejection")
 
 
 if __name__ == "__main__":

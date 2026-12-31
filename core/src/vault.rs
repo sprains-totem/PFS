@@ -20,6 +20,8 @@ const BLOCK_TAG: u64 = 16;
 pub const MAX_READ_BYTES: usize = 16 * 1024 * 1024;
 pub const PUBLISH_OWNER: &str = "pfs.publish-owner.json";
 const MAGIC: &[u8; 8] = b"RCLONE\0\0";
+#[cfg(feature = "catalog")]
+pub mod import;
 pub mod offline;
 pub mod online;
 mod replica;
@@ -275,11 +277,52 @@ impl Vault {
         format!("pfs/v1/{}/point/{point}", self.id).into_bytes()
     }
     #[cfg(feature = "catalog")]
+    fn writer_lock(&self) -> Result<OwnerLock> {
+        let writable = || -> Result<()> {
+            ensure!(replica_fence(&self.root)?.is_none(), "READ_ONLY_REPLICA");
+            ensure!(
+                !safe_child(&self.root, Path::new(PUBLISH_OWNER))?.try_exists()?,
+                "ROLE_REQUIRED"
+            );
+            ensure!(self.key_identity.is_some(), "READ_ONLY_KEY");
+            Ok(())
+        };
+        writable()?;
+        let path = safe_child(&self.root, Path::new("staging/writer.lock"))?;
+        let file = platform::open_state(&path, true)?;
+        ensure!(
+            Stamp::from_file(&file)?.links == 1 && platform::private_access(&path, true)?,
+            "UNSAFE_STATE_FILE"
+        );
+        if let Err(error) = fs2::FileExt::try_lock_exclusive(&file) {
+            if error.kind() == std::io::ErrorKind::WouldBlock
+                || error.raw_os_error() == fs2::lock_contended_error().raw_os_error()
+            {
+                return Err(error).context("VAULT_BUSY");
+            }
+            return Err(error.into());
+        }
+        let lock = OwnerLock(file);
+        writable()?;
+        Ok(lock)
+    }
+    #[cfg(feature = "catalog")]
     fn encrypt_file(
         &self,
         path: &Path,
         stamp: &Stamp,
         known: &BTreeMap<String, Object>,
+    ) -> Result<Object> {
+        self.encrypt_frozen(path, stamp, known, None)
+    }
+
+    #[cfg(feature = "catalog")]
+    fn encrypt_frozen(
+        &self,
+        path: &Path,
+        stamp: &Stamp,
+        known: &BTreeMap<String, Object>,
+        expected: Option<&str>,
     ) -> Result<Object> {
         ensure!(
             stamp.key != *self.key_identity.as_ref().context("READ_ONLY_KEY")?,
@@ -308,6 +351,11 @@ impl Vault {
         }
         stamp.check(path, &source)?;
         let hash = plain.finalize();
+        let sha256 = hex::encode(hash);
+        ensure!(
+            expected.is_none_or(|pin| pin == sha256),
+            "IMPORT_SOURCE_CHANGED"
+        );
         let blob_id = self.blob(&hash);
         if let Some(obj) = known.get(&blob_id)
             && self.verify_object(obj, &mut std::io::sink()).is_ok()
@@ -319,7 +367,7 @@ impl Vault {
             generation: id(),
             nonce,
             size: stamp.size,
-            sha256: hex::encode(hash),
+            sha256,
             cipher_size: cipher_size(stamp.size)?,
             cipher_sha256: hex::encode(cipher.finalize()),
         };
@@ -524,15 +572,9 @@ impl Vault {
         }
         Ok(p)
     }
-    pub fn list(&self) -> Result<Vec<Value>> {
+    fn point_ids(&self) -> Result<Vec<String>> {
         if let Some(plan) = &self.replica {
-            let mut list = plan
-                .points
-                .keys()
-                .map(|point| self.point_summary(point))
-                .collect::<Result<Vec<_>>>()?;
-            list.sort_by_key(|v| v["finished"].as_i64());
-            return Ok(list);
+            return Ok(plan.points.keys().cloned().collect());
         }
         let mut list = vec![];
         for entry in fs::read_dir(safe_child(&self.root, Path::new("points"))?)? {
@@ -547,9 +589,17 @@ impl Vault {
             if point.starts_with("probe-") {
                 continue;
             }
-            list.push(self.point_summary(point)?);
+            list.push(point.to_owned());
         }
-        list.sort_by_key(|v| v["finished"].as_i64());
+        Ok(list)
+    }
+    pub fn list(&self) -> Result<Vec<Value>> {
+        let mut list = self
+            .point_ids()?
+            .into_iter()
+            .map(|point| self.point_summary(&point))
+            .collect::<Result<Vec<_>>>()?;
+        list.sort_by(|a, b| point_order(a).cmp(&point_order(b)));
         Ok(list)
     }
     fn point_summary(&self, point: &str) -> Result<Value> {
@@ -557,6 +607,31 @@ impl Vault {
         Ok(
             json!({"id":point,"parent":p.parent,"finished":p.finished,"assets":p.entries.len(),"objects":p.objects.len()}),
         )
+    }
+    #[cfg(feature = "catalog")]
+    fn write_point(&self, point: &Point) -> Result<()> {
+        self.write_point_to(point, &self.point_path(&point.id)?)
+    }
+    #[cfg(feature = "catalog")]
+    fn write_point_to(&self, point: &Point, target: &Path) -> Result<()> {
+        let bytes = Zeroizing::new(serde_json::to_vec(point)?);
+        ensure!(bytes.len() + 40 <= 512 * 1024 * 1024, "MANIFEST_TOO_LARGE");
+        let nonce = random::<24>();
+        let data = self
+            .metadata
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: &bytes,
+                    aad: &self.aad(&point.id),
+                },
+            )
+            .map_err(|_| anyhow::anyhow!("ENCRYPT_FAILED"))?;
+        publish(target, |f| {
+            f.write_all(&nonce)?;
+            f.write_all(&data)?;
+            Ok(())
+        })
     }
     pub fn verify(&self, point: &str) -> Result<Value> {
         let p = self.inspect(point)?;
@@ -619,6 +694,10 @@ impl Vault {
     }
 }
 
+fn point_order(point: &Value) -> (Option<i64>, Option<&str>) {
+    (point["finished"].as_i64(), point["id"].as_str())
+}
+
 fn read_bounded(path: &Path, min: u64, max: u64, error: &'static str) -> Result<Vec<u8>> {
     let m = Stamp::at(path)?;
     ensure!((min..=max).contains(&m.size), "{error}");
@@ -645,11 +724,7 @@ impl Catalog {
     /// Capture an explicit root. Other sources, local authorization paths and credentials stay private.
     pub fn capture(&self, root: &str, vault: &Vault) -> Result<Value> {
         self.guard_output(&vault.root)?;
-        ensure!(replica_fence(&vault.root)?.is_none(), "READ_ONLY_REPLICA");
-        ensure!(
-            !safe_child(&vault.root, Path::new(PUBLISH_OWNER))?.try_exists()?,
-            "ROLE_REQUIRED"
-        );
+        let _writer = vault.writer_lock()?;
         let source = self
             .sources()?
             .into_iter()
@@ -736,24 +811,7 @@ impl Catalog {
             objects,
             catalog: json!({"source_id":source.id,"sets":sets,"consistency":"per_file","catalog_rev":self.revision()?}),
         };
-        let bytes = serde_json::to_vec(&point)?;
-        ensure!(bytes.len() + 40 <= 512 * 1024 * 1024, "MANIFEST_TOO_LARGE");
-        let nonce = random::<24>();
-        let data = vault
-            .metadata
-            .encrypt(
-                XNonce::from_slice(&nonce),
-                Payload {
-                    msg: &bytes,
-                    aad: &vault.aad(&point.id),
-                },
-            )
-            .map_err(|_| anyhow::anyhow!("ENCRYPT_FAILED"))?;
-        publish(&vault.point_path(&point.id)?, |f| {
-            f.write_all(&nonce)?;
-            f.write_all(&data)?;
-            Ok(())
-        })?;
+        vault.write_point(&point)?;
         let report = vault.verify(&point.id)?;
         if report["verified"] != true {
             anyhow::bail!("INCOMPLETE_BACKUP {report}");

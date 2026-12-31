@@ -10,6 +10,8 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+import uuid
+import hashlib
 
 REPO = Path(__file__).resolve().parents[1]
 ARGS = argparse.ArgumentParser()
@@ -125,6 +127,17 @@ with tempfile.TemporaryDirectory() as d:
     recovery = (restore, '--vault', vault, '--key', key)
     assert run(*recovery, 'inspect', point)['entries'][0]['asset'] == asset
     assert run(*recovery, 'verify', point)['verified']
+    imported_path = base / 'managed-import.bin'
+    imported_path.write_bytes(b'one managed file')
+    spec = {'op_id': str(uuid.uuid4()), 'source_id': str(uuid.uuid4()),
+            'name': '采集.bin', 'sha256': hashlib.sha256(imported_path.read_bytes()).hexdigest(),
+            'size': imported_path.stat().st_size}
+    imported = run(*c, 'import', vault, key, '--source', imported_path,
+                   body=json.dumps(spec, ensure_ascii=False).encode())
+    assert imported['status'] == 'committed_local'
+    imported_path.unlink()
+    assert run(*c, 'import', vault, key, body=json.dumps(spec).encode()) == imported
+    assert run(*recovery, 'verify', imported['point'])['verified']
     header = vault / 'vault.meta.json'
     contents = json.loads(header.read_bytes())
     header.write_text(json.dumps(dict(contents, format=400)))
