@@ -30,6 +30,7 @@ const FILE_ATTR_RECALL_DATA: u32 = 0x400000;
 const EPOCH_OFFSET: i64 = 116_444_736_000_000_000;
 
 #[repr(C)]
+#[derive(PartialEq, Eq)]
 struct FileId {
     volume: u64,
     id: [u8; 16],
@@ -474,7 +475,11 @@ pub(crate) fn persist(temp: tempfile::NamedTempFile, path: &Path) -> Result<()> 
         path.parent()
             .ok_or_else(|| anyhow::anyhow!("INVALID_PATH"))?,
     )?)?;
-    let expected = identity(temp.as_file())?;
+    // NTFS can tunnel the deleted destination's creation time onto the
+    // renamed file. The open handle keeps its volume and FileId stable even
+    // in that case. Never accept a different file, including a path swap.
+    let expected: FileId = info(temp.as_file(), 18)?;
+    ensure!(stamp(temp.as_file())?.links == 1, "UNSAFE_STATE_FILE");
     result(unsafe {
         MoveFileExW(
             wide(source.as_os_str()).as_ptr(),
@@ -483,6 +488,42 @@ pub(crate) fn persist(temp: tempfile::NamedTempFile, path: &Path) -> Result<()> 
         )
     })?;
     let actual = open_info(path)?;
-    ensure!(identity(&actual)? == expected, "STALE_PLAN");
+    let current = stamp(temp.as_file())?;
+    ensure!(
+        info::<FileId>(&actual, 18)? == expected
+            && current.links == 1
+            && stamp(&actual)? == current,
+        "STALE_PLAN"
+    );
     require_private(&actual)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn publish_after_same_name_deletion_preserves_live_file_identity() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let parent = create_private_tree(&temp.path().join("private"))?;
+        let dest = parent.join("manifest.bin");
+        for i in 0..3u8 {
+            let mut stage = tempfile::NamedTempFile::new_in(&parent)?;
+            stage.write_all(&[i; 64])?;
+            stage.as_file().sync_all()?;
+            let live = stage.as_file().try_clone()?;
+            let expected: FileId = info(&live, 18)?;
+            persist(stage, &dest)?;
+            let published = open_info(&dest)?;
+            assert!(info::<FileId>(&published, 18)? == expected);
+            assert_eq!(stamp(&live)?, stamp(&published)?);
+            assert!(crate::publish(&dest, |_| Ok(())).is_err());
+            assert_eq!(fs::read(&dest)?, [i; 64]);
+            drop(published);
+            drop(live);
+            fs::remove_file(&dest)?;
+        }
+        Ok(())
+    }
 }
