@@ -17,7 +17,7 @@ jobs:
           - { os: windows-2025, platform: Windows-x64 }
           - { os: ubuntu-24.04, platform: Linux-x64 }
           - { os: ubuntu-24.04-arm, platform: Linux-arm64 }
-          - { os: macos-15, platform: macOS-arm64 }
+          - { os: macos-26, platform: macOS-arm64 }
           - { os: macos-15-intel, platform: macOS-x64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -144,3 +144,52 @@ jobs:
           path: dist/release/*
           if-no-files-found: error
           compression-level: 0
+  preview:
+    if: github.repository == 'sprains-totem/PFS' && github.ref == 'refs/heads/codex/pfs-v2.5' && startsWith(github.event.head_commit.message, 'Release preview ')
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: verified-release
+          path: dist/release
+      - name: Check version and all seven binaries
+        run: |
+          test "$(git log -1 --format=%s)" = "Release preview $VERSION"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]]
+          python3 scripts/package-release.py verify --version "$VERSION" --commit "$GITHUB_SHA"
+      - name: Publish only after draft download matches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/git/ref/heads/codex/pfs-v2.5" --jq .object.sha)" = "$GITHUB_SHA"
+          test -z "$(gh api "$repo/git/matching-refs/tags/$VERSION" --jq '.[].ref')"
+          id=$(gh api -X POST "$repo/releases" -f tag_name="$VERSION" -f target_commitish="$GITHUB_SHA" \
+            -f name="PFS $VERSION" -F draft=true -F prerelease=true -F body=@docs/preview.md --jq .id)
+          [[ "$id" =~ ^[0-9]+$ ]]
+          for file in dist/release/*; do
+            curl --fail --silent --show-error --request POST "https://uploads.github.com/$repo/releases/$id/assets?name=$(basename "$file")" \
+              -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' --data-binary "@$file" -o /dev/null
+          done
+          mkdir received
+          gh api "$repo/releases/$id/assets" --jq '.[] | [.id,.name] | @tsv' > names.tsv
+          test "$(wc -l < names.tsv)" -eq 9
+          while IFS=$'\t' read -r asset name; do
+            [[ "$name" =~ ^[a-zA-Z0-9_.-]+$ && -f "dist/release/$name" ]]
+            gh api -H 'Accept: application/octet-stream' "$repo/releases/assets/$asset" > "received/$name"
+            cmp "dist/release/$name" "received/$name"
+          done < names.tsv
+          python3 scripts/package-release.py verify --directory received --version "$VERSION" --commit "$GITHUB_SHA"
+          test "$(gh api "$repo/git/ref/heads/codex/pfs-v2.5" --jq .object.sha)" = "$GITHUB_SHA"
+          gh api -X POST "$repo/git/refs" -f ref="refs/tags/$VERSION" -f sha="$GITHUB_SHA" --silent
+          gh api -X PATCH "$repo/releases/$id" -F draft=false -F prerelease=true -f make_latest=false --jq .html_url

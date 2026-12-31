@@ -66,7 +66,13 @@ def smoke(binary, gui):
         row = next(row for row in image["page"]["items"] if row["known"] == 2)
         assert engine.request("details", asset=row["id"])["known"] == 2
         original = Path(engine.request("original", asset=row["id"])["path"])
-        assert original.read_bytes() == b"duplicate" and original.parent.resolve() == source.resolve()
+        # Rust canonical paths may use the Windows extended-length prefix.
+        # Check the directory and hard-link identity, including the distinction
+        # from a separate copy that has exactly the same bytes.
+        assert original.read_bytes() == b"duplicate"
+        assert original.parent.samefile(source)
+        assert original.samefile(anchor)
+        assert not original.samefile(source / "照片-002.jpg")
         duplicates = engine.request("duplicates")
         assert len(duplicates["groups"]) == 1 and len(duplicates["groups"][0]["records"]) == 2
         if gui:
