@@ -223,7 +223,32 @@ def execute(root, endpoint, plugin, faults=None):
     assert seal["tip"]["seq"] == 4
     assert seal["tip"]["epoch"] != exported["tip"]["epoch"]
     last = write(root, "last.json", seal["tip"])
+    replay_manifest = root / "replay.json"
+    older_manifest = root / "older-replay.json"
+    replay_packages = (commits_bundle, handoff_bundle, update_bundle)
+    call(*client, "build-replay", key, last, replay_manifest, *replay_packages,
+         code="UNVERIFIED_REPLAY_TIP")
+    assert not replay_manifest.exists()
     call(*client, "confirm", last)
+    call(*client, "build-replay", key, last, replay_manifest, commits_bundle, update_bundle,
+         code="COMMIT_BATCH_DISCONTINUITY")
+    replay = call(*client, "build-replay", key, last, replay_manifest, *replay_packages)
+    assert replay["tip"] == seal["tip"] and replay["segments"] == 3
+    assert replay["manifest_sha256"] == hashlib.sha256(replay_manifest.read_bytes()).hexdigest()
+    old_replay = call(*client, "build-replay", key, tip, older_manifest, commits_bundle)
+    manifest_args = [key, replay_manifest, "--manifest-sha256", replay["manifest_sha256"]]
+    old_manifest_args = [key, older_manifest, "--manifest-sha256", old_replay["manifest_sha256"]]
+    # A failure in the last segment leaves even the first segment unapplied.
+    collision = [BIN / "pfs", "sync-preview", "--journal", root / "collision"]
+    cx = call(*collision, "join", key, downloaded_genesis, anchor)
+    collision_request = {**updated, "actor_device": cx["local"]["device"]}
+    collision_file = write(root, "collision-request.json", collision_request)
+    call(*collision, "enqueue", collision_file)
+    call(*collision, "apply-replay", *manifest_args, *replay_packages, code="OP_ID_DIGEST_CONFLICT")
+    assert call(*collision, "status")["position"] == initial["position"]
+    assert call(*collision, "entry", file)["parent"] == top
+    call(*collision, "receipt", first["op_id"], code="MISSING_RECEIPT")
+    assert call(*collision, "receipt", updated["op_id"])["request"] == collision_request
     call(*writer, "apply", key, update_bundle, last)
     call(*writer, "confirm", last, code="NOT_DESIGNATED_PUBLISHER")
     call(*writer, "apply", key, commits_bundle, tip)
@@ -237,16 +262,32 @@ def execute(root, endpoint, plugin, faults=None):
     writer_dir.rename(root / "detached-writer")
     client_dir.rename(root / "detached-client")
     call(*restored, "join", key, downloaded_genesis, anchor)
-    for bundle, pin in ((commits_bundle, tip), (handoff_bundle, handoff_tip), (update_bundle, last)):
-        call(*restored, "apply", key, bundle, pin)
+    tampered_manifest = root / "tampered-manifest.json"
+    tampered_manifest.write_bytes(replay_manifest.read_bytes() + b"\n")
+    call(*restored, "apply-replay", key, tampered_manifest, "--manifest-sha256",
+         replay["manifest_sha256"], *replay_packages, code="REPLAY_MANIFEST_PIN_MISMATCH")
+    call(*restored, "apply-replay", *manifest_args, *replay_packages[:2],
+         code="REPLAY_PACKAGE_COUNT_MISMATCH")
+    bad_final = root / "tampered-commit.box"
+    raw = update_bundle.read_bytes()
+    bad_final.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+    call(*restored, "apply-replay", *manifest_args, commits_bundle, handoff_bundle, bad_final,
+         code="SYNC_PACKAGE_DIGEST_MISMATCH")
+    assert call(*restored, "status")["verified"] == initial["verified"]
+    assert call(*restored, "entry", file)["parent"] == top
+    assert call(*restored, "evidence") == []
+    assert call(*restored, "apply-replay", *manifest_args, *replay_packages)["verified"] == seal["tip"]
+    assert call(*restored, "apply-replay", *manifest_args, *replay_packages)["verified"] == seal["tip"]
     assert call(*restored, "entry", file)["parent"] == b
     assert call(*restored, "receipt", updated["op_id"])["disposition"] == "committed_remote"
     assert call(*restored, "receipt", offline["op_id"])["terminal"] == receipt["terminal"]
-    call(*restored, "check-tip", tip, code="COMMIT_ROLLBACK")
+    assert call(*restored, "apply-replay", *old_manifest_args, commits_bundle)["verified"] == seal["tip"]
+    call(*restored, "apply-replay", *old_manifest_args, "--current", commits_bundle,
+         code="COMMIT_ROLLBACK")
     assert call(*restored, "status")["state"] == "needs_review"
     assert call(*restored, "status")["verified"] == seal["tip"]
     assert call(*restored, "evidence")[0]["reason"] == "COMMIT_ROLLBACK"
-    print(f"PASS {plugin}: private packages, durable receipts, handoff, replay and independent journal recovery")
+    print(f"PASS {plugin}: private packages, durable receipts, handoff, atomic pinned replay, rollback and independent journal recovery")
 
 
 def main():

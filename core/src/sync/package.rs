@@ -9,9 +9,7 @@ use chacha20poly1305::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, OpenOptions},
     io::{Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
 };
 use zeroize::Zeroizing;
@@ -35,20 +33,19 @@ impl Key {
 
     pub fn load(path: &Path) -> Result<Self> {
         let path = input_path(path)?;
-        let m = fs::symlink_metadata(&path)?;
+        let stamp = Stamp::at(&path)?;
         ensure!(
-            m.is_file()
-                && m.nlink() == 1
-                && m.uid() == unsafe { libc::geteuid() }
-                && m.permissions().mode() & 0o077 == 0
-                && m.len() == (KEY_PREFIX.len() + 32) as u64,
+            stamp.links == 1
+                && stamp.size == (KEY_PREFIX.len() + 32) as u64
+                && crate::platform::private_access(&path, true)?,
             "INVALID_SYNC_KEY"
         );
-        let stamp = Stamp::from(&m)?;
-        let mut file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&path)?;
+        let mut file = stamp.open(&path)?;
+        #[cfg(windows)]
+        ensure!(
+            crate::platform::private_access_handle(&file)?,
+            "INVALID_SYNC_KEY"
+        );
         stamp.check(&path, &file)?;
         let mut bytes = Zeroizing::new(vec![0; KEY_PREFIX.len() + 32]);
         file.read_exact(&mut bytes)?;
@@ -125,19 +122,25 @@ impl Bundle {
     }
 
     pub fn open(key: &Key, path: &Path) -> Result<Self> {
-        Self::read(key, path, None)
+        Ok(Self::read(key, path, None, sync_format::MAX_PACKAGE)?.0)
     }
 
     /// Require the ciphertext identity received from the intended sender,
     /// independently of any untrusted package listing.
     pub fn open_pinned(key: &Key, path: &Path, package: &str) -> Result<Self> {
         sync_format::object_key(package)?;
-        Self::read(key, path, Some(package))
+        Ok(Self::read(key, path, Some(package), sync_format::MAX_PACKAGE)?.0)
     }
 
-    fn read(key: &Key, path: &Path, package: Option<&str>) -> Result<Self> {
+    pub(super) fn read(
+        key: &Key,
+        path: &Path,
+        package: Option<&str>,
+        budget: u64,
+    ) -> Result<(Self, String, u64)> {
         let path = input_path(path)?;
         let stamp = Stamp::at(&path)?;
+        ensure!(stamp.size <= budget, "INVALID_SYNC_PACKAGE_SIZE");
         let mut file = stamp.open(&path)?;
         sync_format::check_envelope(&mut file, stamp.size)?;
         let mut bytes = Vec::with_capacity(stamp.size as usize);
@@ -150,9 +153,11 @@ impl Bundle {
             bytes.len() as u64 == stamp.size,
             "INVALID_SYNC_PACKAGE_SIZE"
         );
-        if let Some(expected) = package {
-            ensure!(digest(&bytes) == expected, "SYNC_PACKAGE_DIGEST_MISMATCH");
-        }
+        let fingerprint = digest(&bytes);
+        ensure!(
+            package.is_none_or(|expected| fingerprint == expected),
+            "SYNC_PACKAGE_DIGEST_MISMATCH"
+        );
         let (aad, sealed) = bytes.split_at(sync_format::HEADER_SIZE);
         let plain = Zeroizing::new(
             key.cipher()
@@ -164,11 +169,11 @@ impl Bundle {
         );
         let bundle: Self = serde_json::from_slice(&plain)?;
         bundle.validate()?;
-        Ok(bundle)
+        Ok((bundle, fingerprint, stamp.size))
     }
 }
 
-fn input_path(path: &Path) -> Result<std::path::PathBuf> {
+pub(super) fn input_path(path: &Path) -> Result<std::path::PathBuf> {
     Ok(path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

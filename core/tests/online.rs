@@ -5,7 +5,9 @@ use pfs_core::{
     Catalog, digest, private_dir,
     vault::{
         Vault,
-        offline::{MAX_BUNDLE_MANIFEST, MAX_OFFLINE_READ},
+        offline::{
+            MAX_BUNDLE_BYTES, MAX_BUNDLE_MANIFEST, MAX_OFFLINE_READ, OfflineSession, verify_bundle,
+        },
         online::{ONLINE_PIN_SCHEMA, OnlinePin, OnlineSession, validate_catalog_bounds},
     },
 };
@@ -14,7 +16,7 @@ use std::fs;
 #[test]
 fn trusted_online_point_reads_only_authenticated_required_blocks() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let root = temp.path().canonicalize()?;
+    let root = private_dir(&temp.path().join("private"))?;
     let source = private_dir(&root.join("source"))?;
     let repository = private_dir(&root.join("vault"))?;
     let key_path = root.join("recovery.pfskey");
@@ -81,6 +83,19 @@ fn trusted_online_point_reads_only_authenticated_required_blocks() -> Result<()>
     })?;
     assert_eq!(content, data[offset as usize..offset as usize + len]);
     assert_eq!(calls, [(0, 32), (32 + 65_552, 2 * 65_552)]);
+    let descriptor = reader.offline_descriptor(asset)?;
+    assert!(reader.offline_descriptor("unlisted-asset").is_err());
+    let code = digest(&descriptor);
+    let bundle = root.join("from-online.pfsbundle");
+    fs::write(&bundle, [&descriptor[..], &cipher].concat())?;
+    verify_bundle(&bundle, &code, || Ok(()))?;
+    let offline = OfflineSession::open(&bundle, &code, &key)?;
+    assert_eq!(offline.read(asset, offset, len)?, content);
+    let exported = root.join("from-local.pfsbundle");
+    let report =
+        vault.export_offline(point, &exported, &[asset.into()], false, MAX_BUNDLE_BYTES)?;
+    assert_eq!(report["trust_code"], code);
+    assert_eq!(fs::read(&bundle)?, fs::read(&exported)?);
     assert!(
         reader
             .read(asset, 0, MAX_OFFLINE_READ + 1, |_, _, _| unreachable!())
@@ -101,6 +116,13 @@ fn trusted_online_point_reads_only_authenticated_required_blocks() -> Result<()>
     // A later unrequested block cannot affect a successful range, but the
     // full-object path must reject the bad ciphertext digest.
     *corrupt.last_mut().unwrap() ^= 1;
+    fs::write(&bundle, [&descriptor[..], &corrupt].concat())?;
+    assert_eq!(
+        verify_bundle(&bundle, &code, || Ok(()))
+            .unwrap_err()
+            .to_string(),
+        "INTEGRITY_FAILED"
+    );
     assert_eq!(
         reader
             .read_whole(asset, 0, 1, corrupt.len() as u64, &corrupt)

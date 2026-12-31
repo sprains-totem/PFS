@@ -2,7 +2,7 @@
 //! The caller owns transport and credentials. This module has no network access.
 use super::*;
 use crate::grants::GrantedIndex;
-use offline::{MAX_BUNDLE_MANIFEST, MAX_OFFLINE_READ, index_point};
+use offline::{MAX_BUNDLE_BYTES, MAX_BUNDLE_MANIFEST, MAX_OFFLINE_READ, descriptor, index_point};
 
 pub const ONLINE_PIN_SCHEMA: u32 = 1;
 pub const MAX_ONLINE_PIN: u64 = 8192;
@@ -80,6 +80,8 @@ impl OnlinePin {
 pub struct OnlineSession {
     cipher: Vault,
     point: String,
+    header: Vec<u8>,
+    manifest: Vec<u8>,
     assets: BTreeMap<String, Object>,
     index: GrantedIndex,
 }
@@ -128,6 +130,8 @@ impl OnlineSession {
         Ok(Self {
             cipher,
             point: pin.point.clone(),
+            header: header.to_vec(),
+            manifest: manifest.to_vec(),
             assets,
             index,
         })
@@ -159,6 +163,19 @@ impl OnlineSession {
 
     pub fn object(&self, asset: &str) -> Result<&Object> {
         self.assets.get(asset).context("UNKNOWN_ASSET")
+    }
+
+    /// Construct a portable descriptor from this authenticated point. Its
+    /// selected ciphertext still needs to pass full bundle verification.
+    pub fn offline_descriptor(&self, asset: &str) -> Result<Vec<u8>> {
+        let (bytes, _) = descriptor(
+            &self.point,
+            &self.header,
+            &self.manifest,
+            std::iter::once(self.object(asset)?),
+            MAX_BUNDLE_BYTES,
+        )?;
+        Ok(bytes)
     }
 
     pub fn read(

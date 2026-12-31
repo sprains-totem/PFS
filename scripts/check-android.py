@@ -75,7 +75,9 @@ def tap_node(b, label):
 
 
 def open_app():
-    shell('am', 'start', '-W', '-n', ACTIVITY)
+    # The caller waits for the required control. Waiting for launch metrics
+    # can block after switching away from a media activity on API 35.
+    shell('am', 'start', '-n', ACTIVITY)
 
 
 def restart():

@@ -30,7 +30,7 @@ impl Watch {
         )?)?;
         // Ensure the full staging path survives before any remote request.
         for dir in dir.ancestors().take(4) {
-            File::open(dir)?.sync_all()?;
+            pfs_core::platform::sync_dir(dir)?;
         }
         let path = safe_child(&dir, Path::new("ticket.json"))?;
         if !path.try_exists()? {
@@ -180,6 +180,10 @@ impl Session {
         point: &str,
         allow_initialize: bool,
     ) -> Result<Value> {
+        ensure!(
+            pfs_core::platform::DURABLE_STORAGE_WRITES,
+            "UNSUPPORTED_STORAGE_WRITE"
+        );
         let store = self.store.as_ref();
         ensure!(
             !exists(store, REPLICA_INTENT)? && !exists(store, REPLICA_COMPLETE)?,
@@ -342,8 +346,13 @@ impl Session {
         expected: Option<&ReplicaPlan>,
         pin: Option<&RecoveryPin>,
     ) -> Result<Value> {
-        let root = root.canonicalize()?;
+        let root = pfs_core::platform::canonical(root)?;
         ensure!(root.is_dir(), "INVALID_ROOT");
+        #[cfg(windows)]
+        ensure!(
+            pfs_core::platform::private_access(&root, true)?,
+            "INSECURE_WINDOWS_ACL"
+        );
         ensure!(
             !key.canonicalize()?.starts_with(&root),
             "KEY_MUST_BE_SEPARATE"

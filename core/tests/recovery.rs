@@ -1,12 +1,12 @@
 #![cfg(all(feature = "vault", feature = "catalog"))]
 use anyhow::Result;
 use pfs_core::{vault::Vault, *};
-use std::{fs, os::unix::fs::MetadataExt};
+use std::fs;
 
 #[test]
 fn capture_boundaries_dedup_range_and_damage() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let home = tmp.path().canonicalize()?;
+    let home = private_dir(&tmp.path().join("private"))?;
     let source = private_dir(&home.join("src"))?;
     let dest = private_dir(&home.join("backup"))?;
     let key = home.join("key");
@@ -44,16 +44,20 @@ fn capture_boundaries_dedup_range_and_damage() -> Result<()> {
         );
     }
     let out = private_dir(&home.join("out"))?;
-    vault.restore(point, &out, false)?;
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            vault.restore(point, &out, false).unwrap_err().to_string(),
+            "EXPAND_LINKS_REQUIRED"
+        );
+        assert_eq!(fs::read_dir(&out)?.count(), 0);
+    }
+    vault.restore(point, &out, cfg!(windows))?;
     let f = out.join("files");
-    assert_eq!(
-        fs::metadata(f.join("link"))?.ino(),
-        fs::metadata(f.join("item-1"))?.ino()
-    );
-    assert_ne!(
-        fs::metadata(f.join("copy"))?.ino(),
-        fs::metadata(f.join("item-1"))?.ino()
-    );
+    let original = Stamp::at(&f.join("item-1"))?.key;
+    assert_eq!(Stamp::at(&f.join("link"))?.key == original, cfg!(unix));
+    assert_ne!(Stamp::at(&f.join("copy"))?.key, original);
+    assert_eq!(fs::read(f.join("link"))?, data[..1]);
     assert!(vault.restore(point, &out, false).is_err());
     fs::write(f.join("link"), "new")?;
     fs::write(source.join("item-1"), "second")?;
@@ -87,7 +91,7 @@ fn capture_boundaries_dedup_range_and_damage() -> Result<()> {
 #[test]
 fn separate_vaults_and_immutable_metadata() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let home = temp.path().canonicalize()?;
+    let home = private_dir(&temp.path().join("private"))?;
     let src = private_dir(&home.join("src"))?;
     let c = Catalog::open(&home.join("home"))?;
     fs::write(src.join("original"), "content")?;

@@ -17,7 +17,6 @@ serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 hex = "0.4"
 uuid = { version = "1", features = ["v4", "serde"] }
-libc = "0.2"
 tempfile = "3"
 unicode-normalization = "0.1"
 rusqlite = { version = "0.32", features = ["bundled"], optional = true }
@@ -30,6 +29,9 @@ hkdf = { version = "0.12", optional = true }
 hmac = { version = "0.12", optional = true }
 scrypt = { version = "0.11", optional = true }
 zeroize = { version = "1", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [[example]]
 name = "benchmark"

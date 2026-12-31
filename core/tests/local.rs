@@ -2,16 +2,17 @@
 use anyhow::Result;
 use pfs_core::*;
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::symlink, path::PathBuf};
+use std::{fs, path::PathBuf};
 use tempfile::{TempDir, tempdir};
 
 struct Space {
-    _temp: TempDir,
     src: PathBuf,
     bak: PathBuf,
+    #[cfg(unix)]
     target: PathBuf,
     c: Catalog,
     root: String,
+    _temp: TempDir,
 }
 impl Space {
     fn new() -> Result<Self> {
@@ -27,6 +28,7 @@ impl Space {
             _temp: t,
             src,
             bak,
+            #[cfg(unix)]
             target,
             c,
             root,
@@ -53,7 +55,8 @@ fn d01_d02_d10_d11() -> Result<()> {
     for i in 0..5 {
         fs::hard_link(&p, nest.join(format!("{i}.jpg")))?;
     }
-    symlink(&s.src, nest.join("循环"))?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&s.src, nest.join("循环"))?;
     let inner = s.c.attach(&nest, false)?;
     assert_eq!(s.scan()?.reads, 0);
     assert_eq!(s.all()?.len(), 1);
@@ -178,6 +181,7 @@ fn offline_reconnect_path_reuse_scope() -> Result<()> {
     Ok(())
 }
 #[test]
+#[cfg(unix)]
 fn preview_replay_and_split() -> Result<()> {
     let s = Space::new()?;
     fs::write(s.src.join("旅行.jpg"), "data")?;
@@ -214,5 +218,43 @@ fn cancelled_scan_preserves_last_snapshot() -> Result<()> {
     assert!(s.c.scan(|_| anyhow::bail!("CANCELLED")).is_err());
     assert_eq!(s.c.revision()?, rev);
     assert_eq!(s.c.jobs()?[0]["state"], "cancelled");
+    Ok(())
+}
+
+#[test]
+fn overlapping_backup_protects_aliases_before_scan_and_after_disable() -> Result<()> {
+    let s = Space::new()?;
+    let backup = s.src.join("z备份");
+    let similar = s.src.join("z备份副本");
+    fs::create_dir(&backup)?;
+    fs::create_dir(&similar)?;
+    let primary = s.src.join("a.txt");
+    fs::write(&primary, "copy")?;
+    fs::hard_link(&primary, backup.join("alias.txt"))?;
+    fs::write(similar.join("b.txt"), "copy")?;
+    fs::write(similar.join("key.PFSKEY"), "excluded")?;
+    s.scan()?;
+    let check = |protected| -> Result<()> {
+        let page = s.c.query(
+            &Filter {
+                root: Some(s.root.clone()),
+                ..Default::default()
+            },
+            None,
+            20,
+        )?;
+        assert_eq!(page.items.len(), 2);
+        for item in page.items {
+            assert_eq!(item.protected, protected && item.known == 2);
+        }
+        assert_eq!(s.c.duplicates(None)?.protected, u64::from(protected));
+        Ok(())
+    };
+    check(false)?;
+    let id = s.c.attach(&backup, true)?;
+    check(true)?;
+    s.c.disable(&id)?;
+    s.scan()?;
+    check(true)?;
     Ok(())
 }

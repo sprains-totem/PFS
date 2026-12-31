@@ -2,16 +2,18 @@
 //!
 //! This format is independent of the local source index. Transport and external
 //! trust are separate concerns. A hash chain alone cannot authenticate its tip.
-use crate::{digest, private_dir};
+use crate::digest;
+#[cfg(unix)]
+use crate::private_dir;
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
-};
+#[cfg(unix)]
+use rusqlite::OpenFlags;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Deserializer, Serialize};
+#[cfg(unix)]
+use std::fs::{self, File};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File, OpenOptions},
-    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 use unicode_normalization::UnicodeNormalization;
@@ -19,6 +21,8 @@ use uuid::Uuid;
 
 #[cfg(feature = "sync-crypto")]
 pub mod package;
+#[cfg(feature = "sync-crypto")]
+pub mod replay;
 
 pub const LOG_FORMAT: u32 = 1;
 const MAX_ENTRIES: usize = 100_000;
@@ -381,8 +385,12 @@ impl Genesis {
     }
 }
 
+#[cfg(unix)]
 fn checked_file(path: &Path, create: bool) -> Result<File> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::{
+        fs::OpenOptions,
+        os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    };
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -402,6 +410,12 @@ fn checked_file(path: &Path, create: bool) -> Result<File> {
     Ok(file)
 }
 
+#[cfg(windows)]
+fn open(_: &Path, _: bool) -> Result<(Connection, crate::OwnerLock, String)> {
+    anyhow::bail!("UNSUPPORTED_SYNC_JOURNAL")
+}
+
+#[cfg(unix)]
 fn open(dir: &Path, create: bool) -> Result<(Connection, crate::OwnerLock, String)> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let home = if create {
@@ -1032,7 +1046,7 @@ impl Journal {
         .collect()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn commit(&self, seq: i64) -> Result<Option<Commit>> {
         let data = self
             .db
@@ -1107,34 +1121,72 @@ impl Journal {
     /// channel. The transport itself must never be treated as that channel.
     pub fn apply_pinned(&mut self, commits: &[Commit], pinned: &Position) -> Result<()> {
         pinned.validate()?;
+        // Authenticate the complete path to the pinned tip before comparing
+        // earlier entries for equivocation.
+        let first = commits.first().context("INVALID_SYNC_BATCH")?;
+        let positions = batch_positions(&first.parent, commits, state(&self.db)?.space)?;
+        self.apply_authenticated(&first.parent, commits, positions, pinned, false)
+    }
+
+    fn apply_authenticated(
+        &mut self,
+        after: &Position,
+        commits: &[Commit],
+        positions: Vec<Position>,
+        pinned: &Position,
+        current: bool,
+    ) -> Result<()> {
+        ensure!(
+            positions.len() == commits.len() && positions.last() == Some(pinned),
+            "COMMIT_PIN_MISMATCH"
+        );
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let original = state(&tx)?;
         ensure!(original.mode != "needs_review", "SYNC_APPLY_BLOCKED");
-        // Authenticate the complete path to the pinned tip before comparing
-        // earlier entries for equivocation.
-        let first = commits.first().context("INVALID_SYNC_BATCH")?;
-        let positions = batch_positions(&first.parent, commits, original.space)?;
-        ensure!(positions.last() == Some(pinned), "COMMIT_PIN_MISMATCH");
-        if known_at(&tx, first.parent.seq)?.is_some_and(|local| local != first.parent) {
-            drop(tx);
-            self.record_evidence(&first.parent, "SYNC_FORK", None)?;
-            bail!("SYNC_FORK");
-        }
-        for (commit, position) in commits.iter().zip(positions) {
-            if let Some(existing) = known_at(&tx, position.seq)? {
-                if existing != position {
-                    // The whole incoming batch rolls back before evidence is recorded.
-                    drop(tx);
-                    self.record_evidence(&position, "SYNC_FORK", Some(commit))?;
-                    bail!("SYNC_FORK");
-                }
-            } else {
-                ensure!(original.mode != "active", "SYNC_APPLY_BLOCKED");
-                let state = state(&tx)?;
-                insert_event(&tx, &state, commit)?;
+        match known_at(&tx, after.seq)? {
+            Some(local) if local != *after => {
+                drop(tx);
+                self.record_evidence(after, "SYNC_FORK", None)?;
+                bail!("SYNC_FORK");
             }
+            None => bail!("UNKNOWN_REPLAY_BASE"),
+            Some(_) => {}
+        }
+
+        // Compare all overlapping events before mutating the journal. A fork
+        // takes precedence over a current-tip rollback at an older position.
+        for (commit, position) in commits.iter().zip(&positions) {
+            if position.seq > original.head.seq {
+                break;
+            }
+            if known_at(&tx, position.seq)?.as_ref() != Some(position) {
+                drop(tx);
+                self.record_evidence(position, "SYNC_FORK", Some(commit))?;
+                bail!("SYNC_FORK");
+            }
+        }
+        if current && pinned.seq < original.verified.seq {
+            drop(tx);
+            self.record_evidence(pinned, "COMMIT_ROLLBACK", None)?;
+            bail!("COMMIT_ROLLBACK");
+        }
+        if original.mode == "active" && pinned.seq > original.verified.seq {
+            if current && pinned.seq > original.head.seq {
+                drop(tx);
+                self.record_evidence(pinned, "UNEXPECTED_REMOTE_ADVANCE", None)?;
+                bail!("UNEXPECTED_REMOTE_ADVANCE");
+            }
+            if current || pinned.seq > original.head.seq {
+                bail!("SYNC_APPLY_BLOCKED");
+            }
+        }
+        for commit in commits
+            .iter()
+            .filter(|commit| commit.seq > original.head.seq)
+        {
+            insert_event(&tx, &state(&tx)?, commit)?;
         }
         ensure!(
             known_at(&tx, pinned.seq)?.as_ref() == Some(pinned),
@@ -1354,5 +1406,5 @@ impl Journal {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

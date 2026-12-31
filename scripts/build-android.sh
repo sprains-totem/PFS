@@ -21,8 +21,9 @@ case "$(uname -s)" in
 esac
 tools="$ndk/toolchains/llvm/prebuilt/$host/bin"
 jni="$PWD/apps/mobile/android/app/build/pfsJni"
-if [[ "$#" -ne 0 ]]; then
-  printf 'Usage: ./scripts/build-android.sh (builds arm64-v8a and x86_64)\n' >&2
+variant="${1:-debug}"
+if [[ "$#" -gt 1 || ( "$variant" != debug && "$variant" != release ) ]]; then
+  printf 'Usage: ./scripts/build-android.sh [debug|release] (builds arm64-v8a and x86_64)\n' >&2
   exit 2
 fi
 for abi in arm64-v8a x86_64; do
@@ -39,6 +40,12 @@ for abi in arm64-v8a x86_64; do
   mkdir -p "$jni/$abi"
   cp "target/$triple/release/libpfs_android.so" "$jni/$abi/"
 done
-"${GRADLE:-gradle}" --no-daemon --project-dir apps/mobile/android :app:assembleDebug
+case "$variant" in
+  debug) task=assembleDebug; input=app-debug.apk; output=PFS-Android-debug.apk ;;
+  release) task=assembleRelease; input=app-release-unsigned.apk; output=PFS-Android-unsigned.apk ;;
+esac
+"${GRADLE:-gradle}" --no-daemon --project-dir apps/mobile/android ":app:$task"
+apk="apps/mobile/android/app/build/outputs/apk/$variant/$input"
+scripts/verify-android-apk.sh "$variant" "$apk"
 mkdir -p dist
-cp apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk dist/PFS-Android-debug.apk
+cp "$apk" "dist/$output"

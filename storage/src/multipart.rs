@@ -2,11 +2,7 @@
 //! local request, a storage scope and the exact bytes originally dispatched.
 use super::*;
 use pfs_core::{Stamp, private_dir};
-use std::{
-    collections::BTreeMap,
-    fs::OpenOptions,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
-};
+use std::collections::BTreeMap;
 
 const MIB: u64 = 1024 * 1024;
 const BASE_PART: u64 = 8 * MIB;
@@ -342,20 +338,13 @@ impl State {
         let dir = safe_child(root, Path::new(&format!("multipart/{name}")))?;
         let base = private_dir(&dir)?;
         ensure!(
-            fs::metadata(&base)?.mode() & 0o077 == 0,
+            pfs_core::platform::private_access(&base, false)?,
             "INSECURE_TRANSFER_HOME"
         );
         // Persist the newly created path before initiating any remote operation.
-        File::open(base.parent().context("INVALID_PATH")?)?.sync_all()?;
-        File::open(root)?.sync_all()?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(base.join("session.lock"))?;
+        pfs_core::platform::sync_dir(base.parent().context("INVALID_PATH")?)?;
+        pfs_core::platform::sync_dir(root)?;
+        let lock = pfs_core::platform::open_state(&base.join("session.lock"), true)?;
         ensure!(lock.metadata()?.is_file(), "INVALID_MULTIPART_STATE");
         lock.try_lock().context("MULTIPART_BUSY")?;
         let path = safe_child(&base, Path::new("ticket.json"))?;

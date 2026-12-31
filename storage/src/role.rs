@@ -10,11 +10,7 @@ use pfs_core::{
     Stamp, private_dir,
     vault::{PUBLISH_OWNER, REPLICA_POINT_LIMIT, Vault, canonical_id},
 };
-use std::{
-    collections::BTreeMap,
-    fs::OpenOptions,
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-};
+use std::collections::BTreeMap;
 
 const RETIRED: &str = "pfs.retired-owner.json";
 const SCHEMA: u32 = 1;
@@ -270,6 +266,10 @@ struct Role {
 
 impl Role {
     fn open(dir: &Path, create: bool) -> Result<Self> {
+        ensure!(
+            pfs_core::platform::DURABLE_STORAGE_WRITES,
+            "UNSUPPORTED_STORAGE_WRITE"
+        );
         let parent = dir
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -282,31 +282,23 @@ impl Role {
         let base = if create { private_dir(&path)? } else { path };
         let m = fs::metadata(&base)?;
         ensure!(
-            m.is_dir()
-                && m.permissions().mode() & 0o077 == 0
-                && m.uid() == unsafe { libc::geteuid() },
+            m.is_dir() && pfs_core::platform::private_access(&base, true)?,
             "INSECURE_ROLE_HOME"
         );
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(base.join(".lock"))?;
+        let lock_path = base.join(".lock");
+        let lock = pfs_core::platform::open_state(&lock_path, true)?;
         let lock_m = lock.metadata()?;
         ensure!(
-            lock_m.is_file() && lock_m.uid() == m.uid() && lock_m.mode() & 0o077 == 0,
+            lock_m.is_file() && pfs_core::platform::private_access(&lock_path, true)?,
             "INVALID_ROLE_LOCK"
         );
         lock.try_lock().context("ROLE_BUSY")?;
         if create {
-            File::open(&parent)?.sync_all()?;
+            pfs_core::platform::sync_dir(&parent)?;
         }
         Ok(Self {
+            directory: pfs_core::platform::identity_at(&base)?,
             base,
-            directory: pfs_core::identity(&m),
             lock,
         })
     }
@@ -318,9 +310,8 @@ impl Role {
     fn check_home(&self) -> Result<()> {
         ensure!(
             self.base.canonicalize()? == self.base
-                && pfs_core::identity(&fs::metadata(&self.base)?) == self.directory
-                && pfs_core::identity(&fs::symlink_metadata(self.base.join(".lock"))?)
-                    == pfs_core::identity(&self.lock.metadata()?),
+                && pfs_core::platform::identity_at(&self.base)? == self.directory
+                && Stamp::at(&self.base.join(".lock"))?.key == Stamp::from_file(&self.lock)?.key,
             "ROLE_DIRECTORY_CHANGED"
         );
         Ok(())
@@ -344,9 +335,7 @@ impl Role {
         let path = self.state_path()?;
         let m = fs::symlink_metadata(&path)?;
         ensure!(
-            m.is_file()
-                && m.permissions().mode() & 0o077 == 0
-                && m.uid() == unsafe { libc::geteuid() },
+            m.is_file() && pfs_core::platform::private_access(&path, true)?,
             "INSECURE_ROLE_STATE"
         );
         let value: State = read_json(&path, MAX_STATE)?;
@@ -363,9 +352,7 @@ impl Role {
         tmp.write_all(&data)?;
         tmp.as_file().sync_all()?;
         tmp.persist(self.state_path()?).map_err(|e| e.error)?;
-        File::open(&self.base)?
-            .sync_all()
-            .context("ROLE_STATE_WRITE_UNKNOWN")
+        pfs_core::platform::sync_dir(&self.base).context("ROLE_STATE_WRITE_UNKNOWN")
     }
 }
 
@@ -467,9 +454,8 @@ fn output_path(path: &Path) -> Result<PathBuf> {
 fn check_empty_dir(path: &Path) -> Result<PathBuf> {
     ensure!(fs::symlink_metadata(path)?.is_dir(), "INVALID_ROOT");
     let path = path.canonicalize()?;
-    let md = fs::metadata(&path)?;
     ensure!(
-        md.permissions().mode() & 0o077 == 0 && md.uid() == unsafe { libc::geteuid() },
+        pfs_core::platform::private_access(&path, true)?,
         "INSECURE_TRIAL_HOME"
     );
     ensure!(

@@ -235,3 +235,7 @@ pub(crate) fn hard_link(from: &File, src: &Path, to: &File, dest: &Path) -> Resu
     to.sync_all()?;
     Ok(())
 }
+
+pub(crate) fn file_identity(file: &File) -> Result<String> {
+    Ok(identity(&file.metadata()?))
+}

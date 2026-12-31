@@ -127,6 +127,9 @@ fn run(args: Args) -> Result<Value> {
                 "plan_pin_required": true,
                 "scheduled_by_host": true,
             });
+            if !pfs_core::platform::DURABLE_STORAGE_WRITES {
+                report["features"] = json!(["scan", "enrich", "snapshot_replica_verify"]);
+            }
             Ok(report)
         }
         Some(Command::ReplicaCopy {
@@ -137,6 +140,10 @@ fn run(args: Args) -> Result<Value> {
             input,
         }) => {
             ensure!(args.home.is_none() && !args.enrich, "INVALID_WORKER_MODE");
+            ensure!(
+                pfs_core::platform::DURABLE_STORAGE_WRITES,
+                "UNSUPPORTED_STORAGE_WRITE"
+            );
             ensure!(allow_test_writes, "ACTIVE_CONSENT_REQUIRED");
             let plan = input.load_plan()?;
             let from = connect(&source, "PFS_STORAGE_AUTH")?;

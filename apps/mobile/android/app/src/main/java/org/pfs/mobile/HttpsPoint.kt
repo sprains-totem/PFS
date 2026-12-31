@@ -83,7 +83,7 @@ internal class HttpsPoint(
     }
 
     inner class RemoteFile(private val handle: Long, private val asset: String,
-                           private val objectKey: String, private val size: Long) : AutoCloseable {
+                           private val objectKey: String, val cipherSize: Long) : AutoCloseable {
         // Network I/O is serialized by this object's decoder. The client
         // disconnects in-flight work from another thread when the view locks.
         private var whole: ByteArray? = null
@@ -95,6 +95,15 @@ internal class HttpsPoint(
             if (!canceled.compareAndSet(false, true)) return
             val connections = synchronized(mutex) { current.filterValues { it === this }.keys.toList() }
             connections.forEach { conn -> closer.execute { conn.disconnect() } }
+        }
+
+        // This full response is explicitly requested for durable offline use.
+        // The caller checks its full digest against the authenticated manifest.
+        @Synchronized
+        fun downloadCiphertext(copy: (ByteArray, Int) -> Unit) {
+            checkOpen(this)
+            check(cipherSize in 1..OfflineCore.maxBundleBytes()) { "OFFLINE_BUNDLE_LIMIT" }
+            request("GET", objectKey, cipherSize.toInt(), null, null, cipherSize, this, copy)
         }
 
         @Synchronized
@@ -109,7 +118,7 @@ internal class HttpsPoint(
                 }
             }
             if (!observed) {
-                val head = request("HEAD", objectKey, 0, null, null, size, this)
+                val head = request("HEAD", objectKey, 0, null, null, cipherSize, this)
                 version = head.etag
                 observed = true
             }
@@ -117,7 +126,7 @@ internal class HttpsPoint(
             try {
                 check(tag != null) { "RANGE_VERSION_UNAVAILABLE" }
                 return OnlineCore.read(handle, asset, offset, len) { off, count ->
-                    request("GET", objectKey, count, tag, off, size, this).bytes
+                    request("GET", objectKey, count, tag, off, cipherSize, this).bytes
                 }
             } catch (e: IllegalStateException) {
                 if (e.message !in setOf("RANGE_UNSUPPORTED", "RANGE_VERSION_UNAVAILABLE") || wholeBudget == 0L) throw e
@@ -126,10 +135,10 @@ internal class HttpsPoint(
             // server must not trigger repeat whole responses within one unlock.
             synchronized(mutex) {
                 checkOpen(this)
-                check(size <= wholeBudget - spent) { "WHOLE_OBJECT_LIMIT" }
-                spent += size
+                check(cipherSize <= wholeBudget - spent) { "WHOLE_OBJECT_LIMIT" }
+                spent += cipherSize
             }
-            val contents = request("GET", objectKey, size.toInt(), tag, null, size, this).bytes
+            val contents = request("GET", objectKey, cipherSize.toInt(), tag, null, cipherSize, this).bytes
             val verified = OnlineCore.readWhole(handle, asset, offset, len, wholeBudget, contents)
             whole = contents
             return verified
@@ -139,7 +148,7 @@ internal class HttpsPoint(
     private data class Reply(val etag: String?, val bytes: ByteArray)
 
     private fun request(method: String, key: String, cap: Int, tag: String?, off: Long?, total: Long?,
-                        owner: RemoteFile? = null): Reply {
+                        owner: RemoteFile? = null, copy: ((ByteArray, Int) -> Unit)? = null): Reply {
         check(validKey(key)) { "INVALID_OBJECT" }
         if (off != null) {
             check(total != null && tag != null && cap > 0 && off in 0..<total && cap.toLong() <= total - off) {
@@ -149,12 +158,13 @@ internal class HttpsPoint(
         val url = pin.endpoint.resolve(key).toURL()
         val conn = url.openConnection(Proxy.NO_PROXY) as HttpsURLConnection
         val end = if (off == null) null else off + cap - 1
-        val deadline = SystemClock.elapsedRealtime() + DEADLINE_MS
+        val wait = if (copy == null) DEADLINE_MS else DOWNLOAD_DEADLINE_MS
+        val deadline = SystemClock.elapsedRealtime() + wait
         val timedOut = AtomicBoolean()
         val timer = deadlines.schedule({
             timedOut.set(true)
             closer.execute { conn.disconnect() }
-        }, DEADLINE_MS, TimeUnit.MILLISECONDS)
+        }, wait, TimeUnit.MILLISECONDS)
         fun checkRequest() {
             checkOpen(owner)
             check(!timedOut.get() && SystemClock.elapsedRealtime() < deadline) { "RETRY_LATER" }
@@ -213,21 +223,22 @@ internal class HttpsPoint(
                 check(length == null || length <= cap) { "BODY_TOO_LARGE" }
             }
             val expected = if (off != null) cap else (total ?: length)?.toInt() ?: cap
-            val bytes = ByteArray(expected)
+            val bytes = ByteArray(if (copy == null) expected else minOf(expected, 128 * 1024))
             conn.inputStream.use { input ->
                 var pos = 0
                 while (pos < expected) {
                     checkRequest()
-                    val got = input.read(bytes, pos, minOf(expected - pos, 65536))
+                    val got = input.read(bytes, if (copy == null) pos else 0, minOf(expected - pos, 65536))
                     if (got < 0) break
                     check(got > 0) { "INVALID_RESPONSE" }
+                    copy?.invoke(bytes, got)
                     pos += got
                 }
                 val code = if (off != null) "INVALID_RANGE_RESPONSE" else "SHORT_READ"
                 check((length == null && total == null && off == null) || pos == expected) { code }
                 check(input.read() < 0) { if (off != null) code else "BODY_TOO_LARGE" }
                 checkRequest()
-                return Reply(strong, if (pos == expected) bytes else bytes.copyOf(pos))
+                return Reply(strong, if (copy != null) ByteArray(0) else if (pos == expected) bytes else bytes.copyOf(pos))
             }
         } catch (_: SSLException) {
             checkRequest()
@@ -282,6 +293,7 @@ internal class HttpsPoint(
         private const val MANIFEST_MAX = 8 * 1024 * 1024
         private const val EMPTY_HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         private const val DEADLINE_MS = 15_000L
+        private const val DOWNLOAD_DEADLINE_MS = 5 * 60_000L
         private val AWS_TIME = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss'Z'", Locale.ROOT).withZone(ZoneOffset.UTC)
         private val closer = Executors.newFixedThreadPool(3)
         private val deadlines = java.util.concurrent.ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }

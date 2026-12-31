@@ -8,6 +8,18 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use unicode_normalization::UnicodeNormalization;
 
+fn same_link_entry(metadata: &fs::Metadata, path: &Path, stamp: &Stamp) -> bool {
+    #[cfg(unix)]
+    {
+        let _ = path;
+        Stamp::from(metadata).is_ok_and(|current| current == *stamp)
+    }
+    #[cfg(windows)]
+    {
+        metadata.is_file() && Stamp::at(path).is_ok_and(|current| current == *stamp)
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Rule {
     id: String,
@@ -76,7 +88,7 @@ impl Catalog {
         ensure!(fs::read_dir(&target)?.next().is_none(), "NOT_EMPTY");
         Ok(json!({
             "op":"archive-enable","target":target,"source":source,"by":field,
-            "identity":identity(&to.metadata()?),"source_scope":boundary_stamp(&from)?,
+            "identity":link_scope::file_identity(&to)?,"source_scope":boundary_stamp(&from)?,
             "target_scope":boundary_stamp(&to)?
         }))
     }
@@ -496,7 +508,7 @@ impl Catalog {
             |r| r.get(0),
         )?;
         ensure!(
-            identity(&target.metadata()?) == identity_expected,
+            link_scope::file_identity(&target)? == identity_expected,
             "ROOT_CHANGED"
         );
         let mut stmt = self.db.prepare("SELECT label FROM buckets WHERE root=?")?;
@@ -560,7 +572,7 @@ impl Catalog {
             ensure!(src.starts_with(&source.path), "SOURCE_ROOT_CHANGED");
             let from_root = link_scope::open_dir(&source.path)?;
             ensure!(
-                identity(&from_root.metadata()?) == source.identity,
+                link_scope::file_identity(&from_root)? == source.identity,
                 "SOURCE_ROOT_CHANGED"
             );
             ensure!(
@@ -577,7 +589,7 @@ impl Catalog {
                     params![
                         text(&rule.target)?,
                         task.bucket,
-                        identity(&fs::metadata(&dir)?)
+                        platform::identity_at(&dir)?
                     ],
                 )?;
             }
@@ -590,7 +602,7 @@ impl Catalog {
             let mut confirmed = false;
             for len in [8, 16, 36, 0] {
                 match fs::symlink_metadata(&dest) {
-                    Ok(m) if Stamp::from(&m).is_ok_and(|s| s == stamp) => {
+                    Ok(m) if same_link_entry(&m, &dest, &stamp) => {
                         confirmed = true;
                         break;
                     }
@@ -680,9 +692,11 @@ impl Catalog {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::fs::PermissionsExt;
 
     struct Test {

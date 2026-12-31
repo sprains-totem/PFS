@@ -1,8 +1,17 @@
 # PFS 个人数据空间
 
-本地优先的 macOS 文件目录册。保留真实路径，按类型、日期、地点、文件名和集合交叉浏览。预览并确认后，可以手动归档，也可以对指定来源启用增量归档。两者都在单独的同卷目录中创建硬链接。
+本地优先的个人文件目录册。保留真实路径，按类型、日期、地点、文件名和集合交叉浏览。预览并确认后，可以手动归档，也可以对指定来源启用增量归档。两者都在单独的同卷目录中创建硬链接。
 
-## 启动
+## 选择平台
+
+- macOS 使用原生 SwiftUI 应用。以下归档、增量规则和恢复菜单说明适用于 macOS。
+- [Windows 与 Linux 桌面端](docs/portable-desktop.md)可浏览本地目录、筛选和查重。Windows 以本地 NTFS 为目标，未开放硬链接归档、存储写入和同步日志。
+- [Android](docs/android.md) 可独立浏览授权目录、直读 HTTPS 恢复点，并明确选择一个文件加密保留到手机。
+- [命令行与 Worker](docs/hosts.md) 可独立构建。具体功能以各平台工具的 `describe` 输出为准。
+
+请先阅读[验收记录](docs/acceptance.md)，试用时保留独立备份。[发布页](https://github.com/sprains-totem/PFS/releases)提供已发布的版本，下载后请对照同一版本的 `SHA256SUMS`。
+
+## 启动 macOS 应用
 
 安装 Rust stable 与 Apple Command Line Tools 后，在仓库根目录执行：
 

@@ -114,7 +114,7 @@ impl Remote {
         max_body: u64,
     ) -> Result<Response> {
         let file = tempfile::NamedTempFile::new()?;
-        let mut cmd = Command::new("/usr/bin/curl");
+        let mut cmd = Command::new(curl_binary()?);
         cmd.args([
             "-q",
             "--silent",
@@ -487,5 +487,20 @@ impl Store for Remote {
         )?;
         ensure!(matches!(response.status, 200 | 201 | 204), "WRITE_UNKNOWN");
         Ok(())
+    }
+}
+
+fn curl_binary() -> Result<std::path::PathBuf> {
+    #[cfg(unix)]
+    return Ok(std::path::PathBuf::from("/usr/bin/curl"));
+    #[cfg(windows)]
+    {
+        // Prefer the operating system binary to an executable found on PATH.
+        let root = std::env::var_os("SystemRoot").context("CURL_UNAVAILABLE")?;
+        let path = std::path::PathBuf::from(root)
+            .join("System32")
+            .join("curl.exe");
+        ensure!(path.is_absolute() && path.is_file(), "CURL_UNAVAILABLE");
+        Ok(path)
     }
 }

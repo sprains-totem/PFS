@@ -147,6 +147,10 @@ impl Session {
         self.store.list(prefix, limit)
     }
     pub fn probe(&self) -> Result<Value> {
+        ensure!(
+            pfs_core::platform::DURABLE_STORAGE_WRITES,
+            "UNSUPPORTED_STORAGE_WRITE"
+        );
         let store = self.store.as_ref();
         let mut report = probe(store, None)?;
         if report.can_publish
@@ -218,7 +222,7 @@ struct Local {
 }
 impl Local {
     fn open(binding: &Binding) -> Result<Self> {
-        let mut root = PathBuf::from(&binding.root).canonicalize()?;
+        let mut root = pfs_core::platform::canonical(Path::new(&binding.root))?;
         if !binding.prefix.is_empty() {
             validate(&binding.prefix)?;
             root = safe_child(&root, Path::new(&binding.prefix))?;
@@ -227,15 +231,15 @@ impl Local {
         ensure!(m.is_dir(), "INVALID_ROOT");
         Ok(Self {
             binding: binding.clone(),
+            identity: pfs_core::platform::identity_at(&root)?,
             root,
-            identity: pfs_core::identity(&m),
         })
     }
     fn path(&self, key: &str) -> Result<PathBuf> {
         validate(key)?;
         ensure!(
             self.root.canonicalize()? == self.root
-                && pfs_core::identity(&fs::metadata(&self.root)?) == self.identity,
+                && pfs_core::platform::identity_at(&self.root)? == self.identity,
             "ROOT_CHANGED"
         );
         safe_child(&self.root, Path::new(key))

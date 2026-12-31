@@ -74,6 +74,7 @@ extern "system" fn Java_org_pfs_mobile_Core_describe(mut env: JNIEnv, _: JClass)
                 "offline_bundle",
                 "offline_range",
                 "online_point_read",
+                "online_offline_pin",
             ],
         )
         .to_string()),

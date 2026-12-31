@@ -161,10 +161,22 @@ fn run() -> Result<Value> {
                 "sync_preview",
             ],
         );
-        description["sync_log_preview"] = json!(pfs_core::sync::LOG_FORMAT);
+        if pfs_core::platform::SYNC_JOURNAL {
+            description["sync_log_preview"] = json!(pfs_core::sync::LOG_FORMAT);
+        } else {
+            description["features"] = json!([
+                "local",
+                "facets",
+                "sha256",
+                "collections",
+                "vault",
+                "request"
+            ]);
+        }
         return Ok(description);
     }
     if let Command::SyncPreview(sync) = args.command {
+        ensure!(pfs_core::platform::SYNC_JOURNAL, "UNSUPPORTED_SYNC_JOURNAL");
         return sync_preview::run(sync);
     }
     let request = if matches!(args.command, Command::Request) {
@@ -176,8 +188,7 @@ fn run() -> Result<Value> {
     };
     let home = match args.home {
         Some(p) => p,
-        None => PathBuf::from(std::env::var_os("HOME").context("HOME_REQUIRED")?)
-            .join("Library/Application Support/PFS"),
+        None => pfs_core::platform::default_catalog_home()?,
     };
     let c = Catalog::open(&home)?;
     let scan = || -> Result<Value> {

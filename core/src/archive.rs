@@ -4,6 +4,8 @@ use anyhow::{Context, bail};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::HashSet;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Serialize, Deserialize)]
@@ -49,10 +51,12 @@ impl Catalog {
         let mut effect = json!({"count":1,"writes_source":false});
         let intent = match op {
             "archive-enable" => {
+                ensure!(platform::ARCHIVE_LINKS, "UNSUPPORTED_ARCHIVE_LINKS");
                 effect = json!({"count":0,"writes_source":false,"shared_writes":true});
                 self.validate_auto_request(request)?
             }
             "archive" => {
+                ensure!(platform::ARCHIVE_LINKS, "UNSUPPORTED_ARCHIVE_LINKS");
                 let root = Path::new(request["target"].as_str().context("INVALID_DESTINATION")?)
                     .canonicalize()?;
                 let rule = request["by"].as_str().context("INVALID_RULE")?;
@@ -61,7 +65,7 @@ impl Catalog {
                 let (links, skipped) = self.plan_links(&root, rule, &filter)?;
                 effect = json!({"count":links.len(),"skipped":skipped,"writes_source":false,"shared_writes":true,
                  "sample":links.iter().take(5).map(|l|&l.dest).collect::<Vec<_>>()});
-                json!({"op":op,"root":root,"rule":rule,"identity":identity(&fs::metadata(&root)?),"links":links})
+                json!({"op":op,"root":root,"rule":rule,"identity":platform::identity_at(&root)?,"links":links})
             }
             "pin" | "edit" | "join" | "leave" | "forget" | "save" => {
                 if op == "save"
@@ -104,9 +108,10 @@ impl Catalog {
             ensure!(expires >= now() && self.revision()? == rev, "STALE_PLAN");
         }
         if action["op"] == "archive" {
+            ensure!(platform::ARCHIVE_LINKS, "UNSUPPORTED_ARCHIVE_LINKS");
             let root = Path::new(action["root"].as_str().context("INVALID_PLAN")?);
             ensure!(
-                identity(&fs::symlink_metadata(root)?) == action["identity"],
+                platform::identity_at(root)? == action["identity"],
                 "ROOT_CHANGED"
             );
             self.guard_output(root)?;
@@ -140,7 +145,7 @@ impl Catalog {
                 );
                 tx.execute(
                     "INSERT OR IGNORE INTO projections VALUES(?,?)",
-                    params![text(root)?, identity(&fs::metadata(root)?)],
+                    params![text(root)?, platform::identity_at(root)?],
                 )?;
                 tx.execute("UPDATE plans SET state='applying' WHERE id=?", [plan])?;
                 for i in 0..links.len() {
@@ -194,6 +199,7 @@ impl Catalog {
             )? == 0,
             "AUTOMATIC_ARCHIVE_TARGET"
         );
+        #[cfg(unix)]
         let meta = fs::metadata(root)?;
         let existing: Option<String> = self
             .db
@@ -204,7 +210,7 @@ impl Catalog {
             )
             .optional()?;
         if let Some(k) = existing {
-            ensure!(k == identity(&meta), "ROOT_CHANGED");
+            ensure!(k == platform::identity_at(root)?, "ROOT_CHANGED");
         } else {
             self.guard_root(root)?;
             ensure!(fs::read_dir(root)?.next().is_none(), "NOT_EMPTY");
@@ -240,6 +246,7 @@ impl Catalog {
             let dir = safe_child(root, Path::new(&bucket))?;
             self.check_bucket(root, &bucket, &dir)?;
             let src = PathBuf::from(&item.path);
+            #[cfg(unix)]
             if fs::metadata(&src)?.dev() != meta.dev() {
                 skipped += 1;
                 continue;
@@ -292,7 +299,8 @@ impl Catalog {
             .optional()?;
         if let Some(k) = known {
             ensure!(
-                fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && identity(&m) == k),
+                fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !platform::is_link(&m))
+                    && platform::identity_at(dir).is_ok_and(|identity| identity == k),
                 "BUCKET_CHANGED"
             );
         } else {
@@ -326,7 +334,7 @@ impl Catalog {
                 link_scope::create_child(&root_handle, root, &link_scope::component(&dir)?)?;
                 self.db.execute(
                     "INSERT INTO buckets VALUES(?,?,?)",
-                    params![text(root)?, l.bucket, identity(&fs::metadata(&dir)?)],
+                    params![text(root)?, l.bucket, platform::identity_at(&dir)?],
                 )?;
             }
             self.db.execute(

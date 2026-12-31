@@ -34,14 +34,7 @@ pub struct Source {
 impl Catalog {
     pub fn open(dir: &Path) -> Result<Self> {
         let home = private_dir(dir)?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(home.join("owner.lock"))?;
+        let lock = platform::open_state(&home.join("owner.lock"), true)?;
         if let Err(error) = fs2::FileExt::try_lock_exclusive(&lock) {
             if error.kind() == std::io::ErrorKind::WouldBlock {
                 return Err(error).context("SPACE_BUSY");
@@ -49,7 +42,23 @@ impl Catalog {
             return Err(error.into());
         }
         let lock = OwnerLock(lock);
-        let path = home.join("index.sqlite");
+        let path = safe_child(&home, Path::new("index.sqlite"))?;
+        #[cfg(windows)]
+        for name in [
+            "index.sqlite",
+            "index.sqlite-journal",
+            "index.sqlite-wal",
+            "index.sqlite-shm",
+        ] {
+            let state = safe_child(&home, Path::new(name))?;
+            if state.try_exists()? {
+                ensure!(
+                    platform::private_access(&state, true)?,
+                    "INSECURE_WINDOWS_ACL"
+                );
+                ensure!(Stamp::at(&state)?.links == 1, "UNSAFE_CATALOG_FILE");
+            }
+        }
         let db = Connection::open_with_flags(
             &path,
             rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -110,14 +119,14 @@ impl Catalog {
             .collect::<rusqlite::Result<_>>()?)
     }
     pub fn attach(&self, p: &Path, backup: bool) -> Result<String> {
-        let p = p.canonicalize()?;
+        let p = platform::canonical(p)?;
         let meta = fs::metadata(&p)?;
         ensure!(
             meta.is_dir() && !self.home.starts_with(&p) && !p.starts_with(&self.home),
             "SOURCE_OVERLAP"
         );
         self.guard_root(&p)?;
-        let key = identity(&meta);
+        let key = platform::identity_at(&p)?;
         let role = if backup { "backup" } else { "work" };
         let tx = self.db.unchecked_transaction()?;
         let result=tx.query_row("INSERT INTO roots VALUES(?1,?2,?3,?4,'pending',0)
@@ -186,8 +195,10 @@ impl Catalog {
         let unavailable = match fs::symlink_metadata(path) {
             Ok(m)
                 if m.is_dir()
-                    && identity(&m) == root.identity
-                    && path.canonicalize().ok().as_ref() == Some(path) =>
+                    && !platform::is_link(&m)
+                    && platform::identity_at(path)
+                        .is_ok_and(|identity| identity == root.identity)
+                    && platform::canonical(path).ok().as_ref() == Some(path) =>
             {
                 None
             }
@@ -221,7 +232,7 @@ impl Catalog {
         let mut denied = false;
         while let Some(dir) = dirs.pop() {
             control(out.entries)?;
-            if dir.canonicalize().ok().as_ref() != Some(&dir) {
+            if platform::canonical(&dir).ok().as_ref() != Some(&dir) {
                 out.errors += 1;
                 continue;
             }
@@ -250,7 +261,8 @@ impl Catalog {
                 };
                 if name.starts_with('.')
                     || name.eq_ignore_ascii_case("PAT.txt")
-                    || name.ends_with(".pfskey")
+                    || p.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("pfskey"))
                 {
                     out.skipped += 1;
                     continue;
@@ -259,11 +271,19 @@ impl Catalog {
                     out.errors += 1;
                     continue;
                 };
+                if platform::is_link(&meta) {
+                    out.skipped += 1;
+                    continue;
+                }
                 if meta.is_dir() {
                     dirs.push(p);
                     continue;
                 }
-                let Ok(stamp) = Stamp::from(&meta) else {
+                #[cfg(unix)]
+                let captured = Stamp::from(&meta);
+                #[cfg(windows)]
+                let captured = Stamp::at(&p);
+                let Ok(stamp) = captured else {
                     out.skipped += 1;
                     continue;
                 };

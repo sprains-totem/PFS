@@ -11,7 +11,7 @@ use pfs_core::{
         REPLICA_POINT_LIMIT as POINT_LIMIT, Vault, canonical_id,
     },
 };
-use std::{collections::BTreeMap, fs::OpenOptions, os::unix::fs::OpenOptionsExt};
+use std::collections::BTreeMap;
 
 pub(super) use pfs_core::vault::REPLICA_INTENT as INTENT;
 pub(super) trait StoragePlan {
@@ -308,14 +308,7 @@ struct Journal {
 impl Journal {
     fn open(state: &Path, plan: &ReplicaPlan) -> Result<Self> {
         let base = private_dir(state)?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(base.join("replica.lock"))?;
+        let lock = pfs_core::platform::open_state(&base.join("replica.lock"), true)?;
         ensure!(lock.metadata()?.is_file(), "INVALID_REPLICA_LOCK");
         lock.try_lock().context("REPLICA_BUSY")?;
         let pinned = safe_child(&base, Path::new("replica-plan.json"))?;
@@ -416,6 +409,10 @@ impl Session {
         // Check both authorized scopes before even reading role markers.
         plan.check_stores(self.store.as_ref(), destination.store.as_ref())?;
         role::require_unmanaged(destination.store.as_ref())?;
+        ensure!(
+            pfs_core::platform::DURABLE_STORAGE_WRITES,
+            "UNSUPPORTED_STORAGE_WRITE"
+        );
         self.copy_replica_inner(destination, key, plan, state, false)
     }
 

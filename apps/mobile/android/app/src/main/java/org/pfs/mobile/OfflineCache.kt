@@ -16,6 +16,7 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 /** One pinned bundle. All storage operations are serialized across Activity instances. */
@@ -85,18 +86,68 @@ internal class OfflineCache(context: Context) {
                     }
                 }
             }
-            job.check()
-            OfflineCore.verify(stage.path, code, job.signal)
-            val target = File(dir, "$code.pfsbundle")
-            job.commit {
-                check(!target.exists()) { "OFFLINE_ALREADY_PINNED" }
-                Files.move(stage.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
-                syncDirectory()
-            }
-            return Pin(target, code)
+            return verifyAndPublish(code, job)
         } finally {
             Files.deleteIfExists(stage.toPath())
         }
+    }
+
+    fun pinRemote(descriptor: ByteArray, remote: HttpsPoint.RemoteFile, job: Job,
+                  progress: (Long, Long) -> Unit): Pin {
+        check(pinned() == null) { "OFFLINE_ALREADY_PINNED" }
+        job.check()
+        val limit = OfflineCore.maxBundleBytes()
+        val bytes = remote.cipherSize
+        check(bytes in 1..(limit - descriptor.size)) { "OFFLINE_BUNDLE_LIMIT" }
+        val total = descriptor.size + bytes
+        check(StatFs(dir.path).availableBytes >= RESERVE + total) { "OFFLINE_FREE_SPACE" }
+        recover()
+        try {
+            FileOutputStream(stage).use { output ->
+                output.write(descriptor)
+                var copied = 0L
+                var nextReport = 0L
+                remote.downloadCiphertext { data, count ->
+                    job.check()
+                    check(count > 0 && count <= bytes - copied) { "OFFLINE_BUNDLE_LENGTH_MISMATCH" }
+                    if (copied >= nextReport) {
+                        check(StatFs(dir.path).availableBytes >= RESERVE + count) { "OFFLINE_FREE_SPACE" }
+                        progress(copied, bytes)
+                        nextReport = copied + 1024 * 1024
+                    }
+                    output.write(data, 0, count)
+                    copied += count
+                }
+                check(copied == bytes) { "OFFLINE_BUNDLE_LENGTH_MISMATCH" }
+                check(StatFs(dir.path).availableBytes >= RESERVE) { "OFFLINE_FREE_SPACE" }
+                job.check()
+                output.fd.sync()
+            }
+            progress(bytes, bytes)
+            val digest = MessageDigest.getInstance("SHA-256").digest(descriptor)
+            val code = buildString(digest.size * 2) {
+                for (byte in digest) {
+                    val unsigned = byte.toInt() and 255
+                    append("0123456789abcdef"[unsigned ushr 4])
+                    append("0123456789abcdef"[unsigned and 15])
+                }
+            }
+            return verifyAndPublish(code, job)
+        } finally {
+            Files.deleteIfExists(stage.toPath())
+        }
+    }
+
+    private fun verifyAndPublish(code: String, job: Job): Pin {
+        job.check()
+        OfflineCore.verify(stage.path, code, job.signal)
+        val target = File(dir, "$code.pfsbundle")
+        job.commit {
+            check(!target.exists()) { "OFFLINE_ALREADY_PINNED" }
+            Files.move(stage.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            syncDirectory()
+        }
+        return Pin(target, code)
     }
 
     fun getKey(uri: Uri, job: Job): ByteArray {

@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{Seek, SeekFrom},
-    os::unix::fs::PermissionsExt,
 };
 use zeroize::Zeroizing;
 
@@ -108,15 +107,25 @@ impl Vault {
         &self.id
     }
     pub fn init(root: &Path, key: &Path) -> Result<Self> {
-        let root = root.canonicalize()?;
+        let root = platform::canonical(root)?;
         ensure!(
             root.is_dir() && fs::read_dir(&root)?.next().is_none(),
             "NOT_EMPTY"
         );
-        let parent = key
-            .parent()
-            .context("INVALID_KEY_LOCATION")?
-            .canonicalize()?;
+        let parent = platform::canonical(
+            key.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
+        )?;
+        let key = safe_child(
+            &parent,
+            Path::new(key.file_name().context("INVALID_KEY_LOCATION")?),
+        )?;
+        #[cfg(windows)]
+        ensure!(
+            platform::private_access(&root, true)? && platform::private_access(&parent, true)?,
+            "INSECURE_WINDOWS_ACL"
+        );
         ensure!(!parent.starts_with(&root), "KEY_MUST_BE_SEPARATE");
         let id = id();
         let material = Zeroizing::new(format!(
@@ -124,11 +133,11 @@ impl Vault {
             hex::encode(random::<32>()),
             hex::encode(random::<32>())
         ));
-        publish(key, |f| Ok(f.write_all(material.as_bytes())?))?;
+        publish(&key, |f| Ok(f.write_all(material.as_bytes())?))?;
         for folder in ["objects", "points", "staging"] {
             private_dir(&root.join(folder))?;
         }
-        let vault = Self::derive(root.clone(), id.clone(), key)?;
+        let vault = Self::derive(root.clone(), id.clone(), &key)?;
         publish(&root.join("vault.meta.json"), |f| {
             Ok(serde_json::to_writer(
                 f,
@@ -147,7 +156,7 @@ impl Vault {
     /// Open a completed local replica against an optional offline plan. Supplying the
     /// plan also detects the loss or replacement of both on-store markers.
     pub fn open_pinned(root: &Path, key: &Path, expected: Option<&ReplicaPlan>) -> Result<Self> {
-        let root = root.canonicalize()?;
+        let root = platform::canonical(root)?;
         let replica = replica_fence(&root)?;
         if let Some(expected) = expected {
             ensure!(replica.as_ref() == Some(expected), "REPLICA_PLAN_CHANGED");
@@ -181,17 +190,19 @@ impl Vault {
         Ok(vault)
     }
     fn derive(root: PathBuf, vault_id: String, key: &Path) -> Result<Self> {
-        let m = fs::symlink_metadata(key)?;
+        let stamp = Stamp::at(key)?;
+        let key = platform::canonical(key)?;
         ensure!(
-            m.is_file()
-                && m.permissions().mode() & 0o077 == 0
-                && m.len() == 130
-                && !key.canonicalize()?.starts_with(&root),
+            platform::private_access(&key, cfg!(windows))?
+                && stamp.size == 130
+                && !key.starts_with(&root),
             "UNSAFE_KEY_FILE"
         );
-        let stamp = Stamp::from(&m)?;
-        let key = key.canonicalize()?;
+        #[cfg(windows)]
+        ensure!(stamp.links == 1, "UNSAFE_KEY_FILE");
         let mut file = stamp.open(&key)?;
+        #[cfg(windows)]
+        ensure!(platform::private_access_handle(&file)?, "UNSAFE_KEY_FILE");
         let mut material = Zeroizing::new([0; 130]);
         file.read_exact(&mut *material)?;
         stamp.check(&key, &file)?;
@@ -314,8 +325,7 @@ impl Vault {
         };
         let dest = self.object_path(&obj.generation)?;
         stage.as_file().sync_all()?;
-        stage.persist_noclobber(&dest).map_err(|e| e.error)?;
-        File::open(dest.parent().unwrap())?.sync_all()?;
+        persist_new(stage, &dest)?;
         self.verify_object(&obj, &mut std::io::sink())?;
         Ok(obj)
     }
@@ -561,7 +571,12 @@ impl Vault {
         )
     }
     pub fn restore(&self, point: &str, out: &Path, expand: bool) -> Result<Value> {
-        let dest = out.canonicalize()?;
+        let dest = platform::canonical(out)?;
+        #[cfg(windows)]
+        ensure!(
+            platform::private_access(&dest, true)?,
+            "INSECURE_WINDOWS_ACL"
+        );
         ensure!(
             !dest.starts_with(&self.root)
                 && !self.root.starts_with(&dest)
@@ -571,6 +586,11 @@ impl Vault {
         let p = self.inspect(point)?;
         let report = self.verify(point)?;
         ensure!(report["verified"] == true, "INCOMPLETE_BACKUP {report}");
+        #[cfg(windows)]
+        ensure!(
+            expand || p.entries.iter().all(|entry| entry.paths.len() <= 1),
+            "EXPAND_LINKS_REQUIRED"
+        );
         // Never link to object storage or across distinct logical assets.
         let mut links = 0;
         let mut copies = 0;
@@ -636,7 +656,7 @@ impl Catalog {
             .find(|r| r.id == root && r.status == "online")
             .context("SOURCE_OFFLINE")?;
         ensure!(
-            identity(&fs::metadata(&source.path)?) == source.identity,
+            platform::identity_at(&source.path)? == source.identity,
             "ROOT_CHANGED"
         );
         let started = now();
@@ -683,7 +703,16 @@ impl Catalog {
                     Stamp::at(p)? == stamp && p.canonicalize()? == p,
                     "STALE_PLAN"
                 );
-                paths.push(PathBuf::from("files").join(p.strip_prefix(&source.path)?));
+                let relative = p.strip_prefix(&source.path)?;
+                let mut portable = String::from("files");
+                for part in relative.components() {
+                    let std::path::Component::Normal(name) = part else {
+                        anyhow::bail!("INVALID_LAYOUT");
+                    };
+                    portable.push('/');
+                    portable.push_str(name.to_str().context("INVALID_LAYOUT")?);
+                }
+                paths.push(PathBuf::from(portable));
             }
             let obj = vault.encrypt_file(path, &stamp, &known)?;
             let blob_id = obj.blob_id.clone();

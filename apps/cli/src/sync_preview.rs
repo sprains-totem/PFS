@@ -91,6 +91,29 @@ enum Action {
         bundle: PathBuf,
         pin: PathBuf,
     },
+    /// 为已核验的连续提交生成恢复清单，并输出带外校验码
+    BuildReplay {
+        key: PathBuf,
+        tip: PathBuf,
+        output: PathBuf,
+        /// 冻结的加密提交包，按位置从旧到新排列
+        #[arg(required = true, num_args = 1..=64)]
+        packages: Vec<PathBuf>,
+    },
+    /// 先核验全部提交包，再用单一事务重建目录和回执
+    ApplyReplay {
+        key: PathBuf,
+        manifest: PathBuf,
+        /// 可信渠道给出的原始清单 SHA-256
+        #[arg(long)]
+        manifest_sha256: String,
+        /// 可信渠道明确声明此清单是当前高水位时使用
+        #[arg(long)]
+        current: bool,
+        /// 清单中列出的原始加密包，顺序必须一致
+        #[arg(required = true, num_args = 1..=64)]
+        packages: Vec<PathBuf>,
+    },
     /// 在独立核验当前目标端提交后，确认发布端回执
     Confirm {
         pin: PathBuf,
@@ -211,6 +234,32 @@ pub fn run(args: Args) -> Result<Value> {
                 bail!("WRONG_SYNC_BUNDLE_KIND");
             };
             journal.apply_pinned(&commits, &read_pin(&pin)?)?;
+            json!(journal.status()?)
+        }
+        Action::BuildReplay {
+            key,
+            tip,
+            output,
+            packages,
+        } => {
+            let tip = read_pin(&tip)?;
+            let manifest = journal.build_replay(&Key::load(&key)?, &packages, &tip)?;
+            json!({"manifest_sha256":manifest.write(&output)?,"tip":tip,"segments":packages.len()})
+        }
+        Action::ApplyReplay {
+            key,
+            manifest,
+            manifest_sha256,
+            current,
+            packages,
+        } => {
+            journal.apply_replay(
+                &Key::load(&key)?,
+                &manifest,
+                &manifest_sha256,
+                &packages,
+                current,
+            )?;
             json!(journal.status()?)
         }
         Action::Confirm { pin } => {

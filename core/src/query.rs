@@ -77,12 +77,20 @@ pub struct CopyInfo {
 pub type Facets = BTreeMap<String, BTreeMap<String, u64>>;
 
 const COLUMNS: &str = "v.asset,v.name,v.path,f.size,v.day,f.kind,f.ext,f.place,f.note,f.links,v.known,v.online,v.protected,f.pinned_rev IS f.rev,f.rev,f.hash IS NOT NULL,CASE WHEN date_override IS NOT NULL THEN '人工更正' WHEN length(taken)>0 THEN 'EXIF' ELSE '修改日期' END";
-const SUMMARY:&str="SELECT e.asset,min(e.path) path,e.name,count(DISTINCT e.path) known,
+// A backup may overlap a work root before its first scan, or be disabled.
+// All known aliases protect the asset, even for a source-scoped listing.
+fn summary() -> String {
+    format!(
+        "SELECT e.asset,min(e.path) path,e.name,count(DISTINCT e.path) known,
  sum(e.status='online')>0 online,
  COALESCE(f.date_override,nullif(f.taken,''),date(f.modified,'unixepoch','localtime'),'') day,
- EXISTS(SELECT 1 FROM entries b JOIN roots r ON b.root=r.id WHERE b.asset=e.asset AND r.role='backup' AND b.missing=0)
- OR EXISTS(SELECT 1 FROM roots r WHERE r.role='backup' AND substr(e.path,1,length(r.path)+1)=r.path||'/') protected
- FROM live e JOIN files f ON f.id=e.asset";
+ EXISTS(SELECT 1 FROM roots r WHERE r.role='backup' AND EXISTS(
+   SELECT 1 FROM entries b WHERE b.asset=e.asset AND b.missing=0
+   AND (b.root=r.id OR substr(b.path,1,length(r.path)+1)=r.path||'{separator}'))) protected
+ FROM live e JOIN files f ON f.id=e.asset",
+        separator = std::path::MAIN_SEPARATOR
+    )
+}
 fn item(r: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     Ok(Item {
         id: r.get(0)?,
@@ -201,7 +209,7 @@ impl Catalog {
     pub(crate) fn refresh(&self) -> Result<()> {
         self.db.execute("DELETE FROM visible", [])?;
         self.db.execute(
-            &format!("INSERT INTO visible {SUMMARY} GROUP BY e.asset"),
+            &format!("INSERT INTO visible {} GROUP BY e.asset", summary()),
             [],
         )?;
         self.bump()
@@ -216,7 +224,7 @@ impl Catalog {
                 "PERMISSION_REQUIRED"
             );
             args.push(Sql::Text(root.clone()));
-            format!("({SUMMARY} WHERE e.root=? GROUP BY e.asset)")
+            format!("({} WHERE e.root=? GROUP BY e.asset)", summary())
         } else {
             "visible".into()
         };

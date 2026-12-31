@@ -13,7 +13,7 @@ use std::fs;
 #[test]
 fn detached_code_binds_point_and_selection_and_import_checks_every_object() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let base = dir.path().canonicalize()?;
+    let base = private_dir(&dir.path().join("private"))?;
     let source = private_dir(&base.join("source"))?;
     let repository = private_dir(&base.join("vault"))?;
     let key = base.join("test.pfskey");

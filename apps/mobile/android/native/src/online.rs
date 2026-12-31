@@ -137,6 +137,24 @@ extern "system" fn Java_org_pfs_mobile_OnlineCore_descriptor(
 }
 
 #[unsafe(no_mangle)]
+extern "system" fn Java_org_pfs_mobile_OnlineCore_offlineDescriptor(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    asset: JString,
+) -> jbyteArray {
+    let result = (|| {
+        let asset = string(&mut env, &asset)?;
+        let descriptor = reader(id)?.offline_descriptor(&asset)?;
+        Ok(env.byte_array_from_slice(&descriptor)?.into_raw())
+    })();
+    result.unwrap_or_else(|e| {
+        throw(&mut env, e);
+        ptr::null_mut()
+    })
+}
+
+#[unsafe(no_mangle)]
 extern "system" fn Java_org_pfs_mobile_OnlineCore_read(
     mut env: JNIEnv,
     _: JClass,

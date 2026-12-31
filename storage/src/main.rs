@@ -237,7 +237,32 @@ fn run() -> Result<Option<Value>> {
             "requires_instance_probe": true,
             "min_ciphertext_bytes": S3_MULTIPART_MIN_BYTES,
         });
+        if !pfs_core::platform::DURABLE_STORAGE_WRITES {
+            report["features"] = json!([
+                "stat",
+                "list",
+                "fetch_point",
+                "read_range",
+                "online_pin",
+                "replica_verify"
+            ]);
+            report["multipart"] = json!(null);
+        }
         return Ok(Some(report));
+    }
+    if !pfs_core::platform::DURABLE_STORAGE_WRITES {
+        ensure!(
+            matches!(
+                args.action,
+                Action::List { .. }
+                    | Action::Stat { .. }
+                    | Action::Read { .. }
+                    | Action::OnlinePin { .. }
+                    | Action::Fetch { .. }
+                    | Action::ReplicaVerify { .. }
+            ),
+            "UNSUPPORTED_STORAGE_WRITE"
+        );
     }
     if let Action::RoleStatus { role_home } = &args.action {
         return role_status(role_home).map(Some);

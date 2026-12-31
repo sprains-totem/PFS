@@ -3,7 +3,6 @@
 use super::*;
 use crate::transfer::{already_exists, download, exists, hash_path};
 use pfs_core::{Stamp, private_dir, sync_format};
-use std::os::unix::fs::PermissionsExt;
 
 const PREFIX: &str = "sync-v1/";
 
@@ -45,6 +44,10 @@ fn fix_ticket(path: &Path, expected: &Ticket) -> Result<()> {
 
 impl Session {
     pub fn upload_sync_package(&self, input: &Path, state: &Path) -> Result<Value> {
+        ensure!(
+            pfs_core::platform::DURABLE_STORAGE_WRITES,
+            "UNSUPPORTED_STORAGE_WRITE"
+        );
         let store = self.store.as_ref();
         role::require_unmanaged(store)?;
         let input = input.canonicalize()?;
@@ -63,7 +66,7 @@ impl Session {
 
         let state = private_dir(state)?;
         ensure!(
-            fs::metadata(&state)?.permissions().mode() & 0o077 == 0,
+            pfs_core::platform::private_access(&state, false)?,
             "INSECURE_TRANSFER_HOME"
         );
         ensure!(

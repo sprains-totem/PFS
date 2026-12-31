@@ -58,6 +58,7 @@ class OfflineActivity : Activity() {
     private var handle = 0L
     private var summary = ""
     private var preview: AlertDialog? = null
+    private var pinConfirmation: AlertDialog? = null
     private var cancelPreview: (() -> Unit)? = null
     private var rows = emptyList<Row>()
     private var start = 0
@@ -179,6 +180,11 @@ class OfflineActivity : Activity() {
         query.addView(filter, LinearLayout.LayoutParams(0, -2, 1f))
         list = ListView(this).apply {
             setOnItemClickListener { _, _, position, _ -> rows.getOrNull(position)?.let { showFile(it) } }
+            if (online) setOnItemLongClickListener { _, _, position, _ ->
+                val row = rows.getOrNull(position) ?: return@setOnItemLongClickListener false
+                confirmPin(row)
+                true
+            }
         }
         content.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         val paging = line(content)
@@ -227,10 +233,11 @@ class OfflineActivity : Activity() {
         lock.isEnabled = unlocked
         release.isEnabled = !busy && (if (online) endpoint != null else pin != null)
         cancel.isEnabled = job != null
-        search.isEnabled = unlocked
-        filter.isEnabled = unlocked
-        previous.isEnabled = unlocked && !pageLoading && start > 0
-        following.isEnabled = unlocked && !pageLoading && next != null
+        list.isEnabled = unlocked && !busy
+        search.isEnabled = unlocked && !busy
+        filter.isEnabled = unlocked && !busy
+        previous.isEnabled = unlocked && !busy && !pageLoading && start > 0
+        following.isEnabled = unlocked && !busy && !pageLoading && next != null
     }
 
     private fun invalidateWork() {
@@ -240,6 +247,8 @@ class OfflineActivity : Activity() {
         job?.cancel()
         job = null
         dismissPreview()
+        pinConfirmation?.dismiss()
+        pinConfirmation = null
         login?.dismiss()
         login = null
         connecting?.close()
@@ -498,7 +507,7 @@ class OfflineActivity : Activity() {
                 try { opened = connection.open(key) } finally { key.fill(0) }
                 operation.check()
                 val data = JSONObject(OnlineCore.summary(opened))
-                val caption = "恢复点 ${data.getString("point").take(8)} · ${data.getInt("assets")} 个文件 · 云端直读"
+                val caption = "恢复点 ${data.getString("point").take(8)} · ${data.getInt("assets")} 个文件 · 云端直读\n长按一个文件可保留供离线查看"
                 val received = opened
                 handedOff = main.post {
                     if (!active || epoch != current) {
@@ -631,7 +640,7 @@ class OfflineActivity : Activity() {
     private fun confirmRelease() {
         val saved = pin ?: return
         AlertDialog.Builder(this).setTitle("释放离线缓存？")
-            .setMessage("会删除这台设备的加密缓存。来源文件和恢复库保持原样。再次离线查看需要重新导入。")
+            .setMessage("会删除这台设备的加密缓存。来源文件和恢复库保持原样。再次离线查看需要从云端保留文件或导入加密包。")
             .setNegativeButton("取消", null)
             .setPositiveButton("释放") { _, _ ->
                 invalidateWork()
@@ -649,18 +658,76 @@ class OfflineActivity : Activity() {
             }.show()
     }
 
+    private fun confirmPin(row: Row) {
+        if (!online || !active || busy || handle == 0L) return
+        dismissPreview()
+        val current = handle
+        val dialog = AlertDialog.Builder(this).setTitle("保留供离线查看？")
+            .setMessage("${row.name}\n将下载整个文件的密文，并保留此恢复点的加密目录。仅占用此设备的一个离线缓存位置。已有缓存时，请先明确释放。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("下载并保留") { _, _ ->
+                if (active && handle == current && !busy) pinFile(row)
+            }.create()
+        pinConfirmation = dialog
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.setOnDismissListener { if (pinConfirmation === dialog) pinConfirmation = null }
+        dialog.show()
+    }
+
+    private fun pinFile(row: Row) {
+        val connection = client ?: return
+        val session = handle.takeIf { it != 0L } ?: return
+        val current = ++epoch
+        val operation = OfflineCache.Job()
+        ++pageTicket
+        main.removeCallbacks(searchChanged)
+        pageLoading = false
+        job = operation
+        busy = true
+        status.text = "正在下载加密内容…"
+        update()
+        OfflineCache.queue.execute {
+            try {
+                operation.check()
+                check(cache.pinned() == null) { "OFFLINE_ALREADY_PINNED" }
+                val descriptor = OnlineCore.offlineDescriptor(session, row.asset)
+                connection.file(session, row.asset).use { remote ->
+                    cache.pinRemote(descriptor, remote, operation) { bytes, total ->
+                        main.post {
+                            if (!active || epoch != current) return@post
+                            status.text = if (bytes == total) "正在核验加密缓存…"
+                            else "正在下载加密内容 ${bytes * 100 / total}%"
+                        }
+                    }
+                }
+                main.post {
+                    if (!active || epoch != current) return@post
+                    busy = false
+                    job = null
+                    status.text = "已保留加密文件。返回主页面的「离线恢复点」可以解锁查看"
+                    update()
+                }
+            } catch (e: Exception) {
+                finishFailure(current, e)
+            } catch (_: LinkageError) {
+                finishFailure(current, IllegalStateException("UNSUPPORTED_SDK_API"))
+            }
+        }
+    }
+
     private fun showFile(row: Row) {
         if (!online && !row.cached) {
             status.text = "这个文件未缓存，离线不可读"
             return
         }
         val session = handle
-        if (session == 0L) return
+        if (session == 0L || busy) return
         val ext = row.name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
         val media = row.kind == "视频" || row.kind == "音频"
         val inline = ext in setOf("txt", "md", "csv", "log") || row.kind == "图片"
         if (!media && !inline) {
-            status.text = "该格式暂无应用内预览。可从桌面恢复工具另存"
+            status.text = if (online) "该格式暂无应用内预览。长按条目可保留加密缓存"
+            else "该格式暂无应用内预览。可从桌面恢复工具另存"
             return
         }
         val remote = if (online) {
@@ -679,8 +746,10 @@ class OfflineActivity : Activity() {
 
     private fun dialog(row: Row, content: View, cancel: () -> Unit): AlertDialog {
         dismissPreview()
-        val dialog = AlertDialog.Builder(this).setTitle(row.name)
-            .setView(content).setNegativeButton("关闭", null).create()
+        val builder = AlertDialog.Builder(this).setTitle(row.name)
+            .setView(content).setNegativeButton("关闭", null)
+        if (online) builder.setPositiveButton("离线保留") { _, _ -> confirmPin(row) }
+        val dialog = builder.create()
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.setOnDismissListener {
             cancel()

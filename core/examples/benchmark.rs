@@ -57,15 +57,55 @@ fn main() -> Result<()> {
     let db = &c.home.clone();
     drop(c);
     let size = fs::metadata(db.join("index.sqlite"))?.len();
+    let rss = peak_rss()?;
+    println!(
+        "{}",
+        json!({"files":n,"first_s":first,"rescan_s":rescan,"reads":scan.reads,"repeated_reads":second.reads,"database_bytes":size,"page_ms":page,"facets_cached_ms":facets,"facets_uncached_ms":uncached,"maxrss":rss})
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+fn peak_rss() -> Result<i64> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
     // SAFETY: getrusage initializes the whole struct on success.
     let rss = unsafe {
         anyhow::ensure!(libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) == 0);
         usage.assume_init().ru_maxrss
     };
-    println!(
-        "{}",
-        json!({"files":n,"first_s":first,"rescan_s":rescan,"reads":scan.reads,"repeated_reads":second.reads,"database_bytes":size,"page_ms":page,"facets_cached_ms":facets,"facets_uncached_ms":uncached,"maxrss":rss})
-    );
-    Ok(())
+    Ok(rss)
+}
+
+#[cfg(windows)]
+fn peak_rss() -> Result<usize> {
+    use std::{ffi::c_void, mem::size_of};
+    #[repr(C)]
+    struct ProcessMemoryCounters {
+        size: u32,
+        page_faults: u32,
+        peak_working_set: usize,
+        other_counters: [usize; 7],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn K32GetProcessMemoryInfo(
+            process: *mut c_void,
+            counters: *mut ProcessMemoryCounters,
+            size: u32,
+        ) -> i32;
+    }
+    let size = size_of::<ProcessMemoryCounters>() as u32;
+    let mut counters = ProcessMemoryCounters {
+        size,
+        page_faults: 0,
+        peak_working_set: 0,
+        other_counters: [0; 7],
+    };
+    // SAFETY: the current process pseudo-handle remains valid, and the writable
+    // PROCESS_MEMORY_COUNTERS buffer spans the entire length passed to the OS.
+    if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(counters.peak_working_set)
 }

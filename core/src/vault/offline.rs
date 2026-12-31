@@ -48,6 +48,44 @@ fn bounds(header: u64, manifest: u64, objects: usize) -> Result<()> {
     Ok(())
 }
 
+/// Encode the authenticated metadata that names the exact contents of a bundle.
+/// Objects must be provided in their canonical generation order.
+pub(super) fn descriptor<'a>(
+    point: &str,
+    header: &[u8],
+    manifest: &[u8],
+    objects: impl ExactSizeIterator<Item = &'a Object>,
+    max_bytes: u64,
+) -> Result<(Vec<u8>, u64)> {
+    let count = objects.len();
+    bounds(header.len() as u64, manifest.len() as u64, count)?;
+    let mut descriptor =
+        Vec::with_capacity(PREFIX + header.len() + manifest.len() + count * RECORD);
+    descriptor.extend_from_slice(BUNDLE_MAGIC);
+    descriptor.extend_from_slice(point.as_bytes());
+    descriptor.extend_from_slice(&(header.len() as u32).to_be_bytes());
+    descriptor.extend_from_slice(&(manifest.len() as u32).to_be_bytes());
+    descriptor.extend_from_slice(&(count as u32).to_be_bytes());
+    descriptor.extend_from_slice(header);
+    descriptor.extend_from_slice(manifest);
+    let mut size = (descriptor.len() + count * RECORD) as u64;
+    for obj in objects {
+        descriptor.extend_from_slice(obj.generation.as_bytes());
+        descriptor.extend_from_slice(&obj.cipher_size.to_be_bytes());
+        let sha = hex::decode(&obj.cipher_sha256)?;
+        ensure!(sha.len() == 32, "INVALID_OFFLINE_MANIFEST");
+        descriptor.extend_from_slice(&sha);
+        size = size
+            .checked_add(obj.cipher_size)
+            .context("OFFLINE_BUNDLE_LIMIT")?;
+    }
+    ensure!(
+        size <= max_bytes && size <= MAX_BUNDLE_BYTES,
+        "OFFLINE_BUNDLE_LIMIT"
+    );
+    Ok((descriptor, size))
+}
+
 impl Bundle {
     fn open(path: &Path, code: &str) -> Result<Self> {
         check_code(code)?;
@@ -228,28 +266,13 @@ impl Vault {
         let (index, _) = index_point(&p, |obj| selected.contains_key(obj.generation.as_str()))?;
         drop(index);
 
-        bounds(header.len() as u64, manifest.len() as u64, selected.len())?;
-        let mut descriptor =
-            Vec::with_capacity(PREFIX + header.len() + manifest.len() + selected.len() * RECORD);
-        descriptor.extend_from_slice(BUNDLE_MAGIC);
-        descriptor.extend_from_slice(point.as_bytes());
-        descriptor.extend_from_slice(&(header.len() as u32).to_be_bytes());
-        descriptor.extend_from_slice(&(manifest.len() as u32).to_be_bytes());
-        descriptor.extend_from_slice(&(selected.len() as u32).to_be_bytes());
-        descriptor.extend_from_slice(&header);
-        descriptor.extend_from_slice(&manifest);
-        let mut size = (descriptor.len() + selected.len() * RECORD) as u64;
-        for (generation, obj) in &selected {
-            descriptor.extend_from_slice(generation.as_bytes());
-            descriptor.extend_from_slice(&obj.cipher_size.to_be_bytes());
-            let sha = hex::decode(&obj.cipher_sha256)?;
-            ensure!(sha.len() == 32, "INVALID_OFFLINE_MANIFEST");
-            descriptor.extend_from_slice(&sha);
-            size = size
-                .checked_add(obj.cipher_size)
-                .context("OFFLINE_BUNDLE_LIMIT")?;
-        }
-        ensure!(size <= max_bytes, "OFFLINE_BUNDLE_LIMIT");
+        let (descriptor, size) = descriptor(
+            point,
+            &header,
+            &manifest,
+            selected.values().copied(),
+            max_bytes,
+        )?;
 
         let parent = output
             .parent()
