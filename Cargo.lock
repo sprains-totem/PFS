@@ -874,6 +874,7 @@ dependencies = [
  "pfs-core",
  "pfs-storage",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

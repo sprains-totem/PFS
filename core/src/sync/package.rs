@@ -56,6 +56,12 @@ impl Key {
         Ok(Self(raw))
     }
 
+    pub(super) fn worker_local_binding(&self) -> String {
+        let mut input = Zeroizing::new(b"pfs-worker-local-key-v1:".to_vec());
+        input.extend_from_slice(&self.0[..]);
+        digest(&*input)
+    }
+
     fn cipher(&self) -> XChaCha20Poly1305 {
         XChaCha20Poly1305::new((&*self.0).into())
     }

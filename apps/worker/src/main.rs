@@ -1,3 +1,5 @@
+mod publisher;
+
 use anyhow::{Context, Result, ensure};
 use clap::{Args as ClapArgs, Parser, Subcommand};
 use pfs_core::{Catalog, protocol};
@@ -25,6 +27,8 @@ struct Args {
 enum Command {
     /// Report compiled capabilities without opening a catalog.
     Describe,
+    /// Run or inspect an explicitly bound manual publisher preview.
+    PublishPreview(publisher::Args),
     /// Create or resume the exact authorized snapshot replica.
     ReplicaCopy {
         #[arg(long)]
@@ -119,6 +123,7 @@ fn run(args: Args) -> Result<Value> {
                     "reconcile",
                     "snapshot_replica_copy",
                     "snapshot_replica_verify",
+                    "manual_sync_publisher_preview",
                 ],
             );
             report["replica"] = json!({
@@ -127,10 +132,20 @@ fn run(args: Args) -> Result<Value> {
                 "plan_pin_required": true,
                 "scheduled_by_host": true,
             });
+            report["publisher_preview"] = json!({
+                "supported": cfg!(unix) && pfs_core::platform::DURABLE_STORAGE_WRITES,
+                "manual_handoff": true,
+                "authoritative_publish": false,
+                "automatic_takeover": false,
+            });
             if !pfs_core::platform::DURABLE_STORAGE_WRITES {
                 report["features"] = json!(["scan", "enrich", "snapshot_replica_verify"]);
             }
             Ok(report)
+        }
+        Some(Command::PublishPreview(input)) => {
+            ensure!(args.home.is_none() && !args.enrich, "INVALID_WORKER_MODE");
+            publisher::run(input)
         }
         Some(Command::ReplicaCopy {
             source,

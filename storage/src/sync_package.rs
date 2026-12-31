@@ -43,6 +43,16 @@ fn fix_ticket(path: &Path, expected: &Ticket) -> Result<()> {
 }
 
 impl Session {
+    /// Actual destination scope, including the identity of a local root.
+    pub fn sync_destination_scope(&self, private_state: &Path) -> Result<String> {
+        let private_state = private_state.canonicalize()?;
+        ensure!(
+            !self.store.location().contains_path(&private_state),
+            "TRANSFER_STATE_MUST_BE_SEPARATE"
+        );
+        self.store.scope()
+    }
+
     pub fn upload_sync_package(&self, input: &Path, state: &Path) -> Result<Value> {
         ensure!(
             pfs_core::platform::DURABLE_STORAGE_WRITES,

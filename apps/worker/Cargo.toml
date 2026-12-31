@@ -5,8 +5,9 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
-pfs-core = { workspace = true, features = ["catalog"] }
+pfs-core = { workspace = true, features = ["sync-crypto"] }
 pfs-storage = { path = "../../storage" }
 anyhow.workspace = true
 serde_json.workspace = true
 clap.workspace = true
+tempfile = "3"

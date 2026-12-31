@@ -23,6 +23,7 @@ use uuid::Uuid;
 pub mod package;
 #[cfg(feature = "sync-crypto")]
 pub mod replay;
+pub mod worker;
 
 pub const LOG_FORMAT: u32 = 1;
 const MAX_ENTRIES: usize = 100_000;
@@ -233,6 +234,11 @@ pub enum Event {
     },
     Handoff {
         next: Publisher,
+    },
+    WorkerHandoff {
+        next: Publisher,
+        scope: String,
+        queue: Vec<Request>,
     },
 }
 
@@ -739,7 +745,10 @@ fn insert_event(tx: &Transaction<'_>, state: &State, commit: &Commit) -> Result<
                 params![request.op_id.to_string(), encoded(decision)?, p.epoch.to_string(), p.seq])? == 1,
                 "OPERATION_ALREADY_DECIDED");
         }
-        Event::Handoff { next } => {
+        Event::Handoff { next } | Event::WorkerHandoff { next, .. } => {
+            if let Event::WorkerHandoff { scope, queue, .. } = &commit.event {
+                worker::apply_handoff_queue(tx, state.space, scope, queue)?;
+            }
             next.validate()?;
             ensure!(
                 tx.execute(
@@ -930,7 +939,10 @@ impl Journal {
     pub fn open(dir: &Path) -> Result<Self> {
         let (db, lock, location) = open(dir, false)?;
         ensure!(
-            db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? == LOG_FORMAT,
+            matches!(
+                db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?,
+                LOG_FORMAT | worker::JOURNAL_VERSION
+            ),
             "UNSUPPORTED_SYNC_LOG"
         );
         let s = state(&db)?;
@@ -1007,7 +1019,9 @@ impl Journal {
             after.seq <= s.head.seq && known_at(&self.db, after.seq)?.as_ref() == Some(after),
             "COMMIT_PIN_MISMATCH"
         );
-        let through = if s.mode == "active" && s.local.matches(&s.active) {
+        let through = if worker::bound(&self.db)? {
+            s.verified.seq
+        } else if s.mode == "active" && s.local.matches(&s.active) {
             s.head.seq
         } else if s.mode == "stopped" {
             let retired: Option<i64> = self.db.query_row(
@@ -1061,6 +1075,7 @@ impl Journal {
     }
 
     pub fn enqueue(&mut self, request: &Request) -> Result<Receipt> {
+        worker::require_unbound(&self.db)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1073,6 +1088,7 @@ impl Journal {
     }
 
     pub fn adjudicate(&mut self, request: Request) -> Result<Receipt> {
+        worker::require_unbound(&self.db)?;
         let op = request.op_id;
         self.adjudicate_commit(request)?;
         self.receipt(op)?.context("MISSING_RECEIPT")
@@ -1082,10 +1098,16 @@ impl Journal {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let s = state(&tx)?;
+        let commit = Self::adjudicate_in(&tx, request)?;
+        tx.commit()?;
+        Ok(commit)
+    }
+
+    fn adjudicate_in(tx: &Transaction<'_>, request: Request) -> Result<Commit> {
+        let s = state(tx)?;
         request.validate_envelope(s.space)?;
         let request_digest = request.fingerprint()?;
-        if let Some(stored) = op_digest(&tx, request.op_id)? {
+        if let Some(stored) = op_digest(tx, request.op_id)? {
             ensure!(stored == request_digest, "OP_ID_DIGEST_CONFLICT");
             if let Some(data) = tx.query_row(
                 "SELECT c.commit_json FROM sync_operations o JOIN sync_commits c ON c.epoch=o.epoch AND c.seq=o.seq WHERE o.id=?1",
@@ -1097,7 +1119,7 @@ impl Journal {
             s.mode == "active" && s.local.matches(&s.active),
             "NOT_DESIGNATED_PUBLISHER"
         );
-        let decision = decide(&tx, &request)?;
+        let decision = decide(tx, &request)?;
         let commit = Commit {
             format: LOG_FORMAT,
             space_id: s.space,
@@ -1110,8 +1132,7 @@ impl Journal {
                 decision,
             },
         };
-        insert_event(&tx, &s, &commit)?;
-        tx.commit()?;
+        insert_event(tx, &s, &commit)?;
         Ok(commit)
     }
 }
@@ -1182,6 +1203,10 @@ impl Journal {
                 bail!("SYNC_APPLY_BLOCKED");
             }
         }
+        ensure!(
+            !worker::bound(&tx)? || pinned.seq <= original.verified.seq,
+            "WORKER_PUBLISHER_BOUND"
+        );
         for commit in commits
             .iter()
             .filter(|commit| commit.seq > original.head.seq)
@@ -1278,6 +1303,7 @@ impl Journal {
     /// Advance visibility to an independently checked exported commit. This
     /// never creates a commit and does not trust an HTTP status or listing.
     pub fn confirm_export(&mut self, pinned: &Position) -> Result<()> {
+        worker::require_unbound(&self.db)?;
         pinned.validate()?;
         let tx = self
             .db
@@ -1321,6 +1347,7 @@ impl Journal {
     /// Stop this writer and create its single immutable handoff. No new
     /// adjudication on this host is possible after this transaction commits.
     pub fn stop_for_handoff(&mut self, checked: &Position, next: Publisher) -> Result<Commit> {
+        worker::require_unbound(&self.db)?;
         next.validate()?;
         let tx = self
             .db
@@ -1369,6 +1396,7 @@ impl Journal {
     /// An explicit local operator action after the old host has been stopped.
     /// No cloud listing, timeout, lock, or heartbeat can call this automatically.
     pub fn activate_handoff(&mut self, checked: &Position) -> Result<()> {
+        worker::require_unbound(&self.db)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1389,6 +1417,10 @@ impl Journal {
             )
             .context("MISSING_HANDOFF")?;
         let commit: Commit = serde_json::from_str(&data)?;
+        ensure!(
+            !matches!(commit.event, Event::WorkerHandoff { .. }),
+            "WORKER_ACTIVATION_REQUIRED"
+        );
         ensure!(
             matches!(commit.event, Event::Handoff { ref next } if next == &s.active)
                 && commit.position()? == *checked,
