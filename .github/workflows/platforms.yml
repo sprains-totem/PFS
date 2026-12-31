@@ -1,0 +1,146 @@
+name: PFS platform packages
+on:
+  push:
+    branches: [codex/pfs-v2.5]
+permissions:
+  contents: read
+env:
+  VERSION: v0.1.0-preview.1
+  PYTHONUTF8: '1'
+  CARGO_TERM_COLOR: never
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, platform: Windows-x64 }
+          - { os: ubuntu-24.04, platform: Linux-x64 }
+          - { os: ubuntu-24.04-arm, platform: Linux-arm64 }
+          - { os: macos-15, platform: macOS-arm64 }
+          - { os: macos-15-intel, platform: macOS-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Build and test Core and independent hosts
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo build --locked --release --workspace
+          cargo test --locked --release --workspace
+          python scripts/check-release.py
+      - if: runner.os != 'Windows'
+        run: |
+          python scripts/host-check.py
+          python scripts/smoke.py
+          python scripts/worker-check.py --case local
+          python scripts/sync-check.py local
+      - if: runner.os == 'macOS'
+        run: |
+          bash scripts/build-mac.sh
+          bash scripts/check-mac.sh
+      - if: runner.os == 'Windows'
+        run: |
+          python scripts/check-windows-hosts.py
+          python scripts/check-portable-desktop.py --engine target/release/pfs.exe --gui
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth python3-tk
+          xvfb-run -a python scripts/check-portable-desktop.py --engine target/release/pfs --gui
+      - if: runner.os != 'macOS'
+        run: |
+          python -m pip install pyinstaller==6.16.0
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name PFSDesktop apps/portable-desktop/main.py
+      - name: Verify packaged executables
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          python scripts/package-release.py assemble --version "$VERSION" --platform "$PLATFORM"
+          folder="PFS-$VERSION-$PLATFORM"
+          case "$RUNNER_OS" in
+            macOS)
+              ditto -x -k "dist/release/$folder.zip" extracted
+              codesign --verify --strict --deep "extracted/$folder/PFS.app"
+              "extracted/$folder/PFS.app/Contents/MacOS/pfs-engine" describe ;;
+            Linux)
+              mkdir extracted
+              tar xzf "dist/release/$folder.tar.gz" -C extracted
+              xvfb-run -a "extracted/$folder/PFS Desktop/PFSDesktop" --self-test ;;
+            Windows)
+              python -m zipfile -e "dist/release/$folder.zip" extracted
+              python -c 'import subprocess, sys; subprocess.run([sys.argv[1], "--self-test"], check=True, timeout=60)' "extracted/$folder/PFS Desktop/PFSDesktop.exe" ;;
+          esac
+          for host in "extracted/$folder/cli/"*; do "$host" describe; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pfs-${{ matrix.platform }}
+          path: dist/release/*
+          if-no-files-found: error
+          compression-level: 0
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+        with:
+          gradle-version: '8.12.1'
+          cache-disabled: true
+      - name: Build both ABIs and check Android packages
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android x86_64-linux-android
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          grep -F "versionName '${VERSION#v}'" apps/mobile/android/app/build.gradle
+          bash scripts/build-android.sh debug
+          bash scripts/build-android.sh release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pfs-Android
+          path: dist/PFS-Android-*.apk
+          if-no-files-found: error
+          compression-level: 0
+  verify:
+    needs: [desktop, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: pfs-*
+          merge-multiple: true
+          path: dist/release
+      - run: |
+          python3 scripts/package-release.py manifest --version "$VERSION" --commit "$GITHUB_SHA"
+          python3 scripts/package-release.py verify --version "$VERSION" --commit "$GITHUB_SHA"
+          cd dist/release
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verified-release
+          path: dist/release/*
+          if-no-files-found: error
+          compression-level: 0
