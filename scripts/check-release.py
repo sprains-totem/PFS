@@ -4,7 +4,7 @@ import runpy
 import tempfile
 
 pkg = runpy.run_path(str(Path(__file__).with_name("package-release.py")))
-version = "v0.1.0-preview.1"
+version = "v0.1.0-preview.2"
 inventory = pkg["inventory"]
 
 

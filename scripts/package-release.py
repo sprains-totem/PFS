@@ -21,7 +21,7 @@ PLATFORMS = ("macOS-arm64", "macOS-x64", "Windows-x64", "Linux-x64", "Linux-arm6
 ANDROID_APKS = ("PFS-Android-debug.apk", "PFS-Android-unsigned.apk")
 HOSTS = ("pfs", "pfs-worker", "pfs-restore", "pfs-storage")
 DOCUMENTS = ("README.md", "LICENSE", *("docs/" + name for name in (
-    "acceptance.md", "android.md", "format.md", "hosts.md", "performance.jsonl",
+    "acceptance.md", "android.md", "format.md", "hosts.md", "import.md", "performance.jsonl",
     "portable-desktop.md", "recovery-migration.md", "storage.md", "sync-preview.md", "worker.md",
 )))
 
@@ -191,7 +191,7 @@ def main():
     parser.add_argument("--desktop", type=Path, default=BUILD / "PFSDesktop")
     args = parser.parse_args()
     if not VERSION.fullmatch(args.version):
-        parser.error("expected a version such as v0.1.0-preview.1")
+        parser.error("expected a version such as v0.1.0-preview.2")
     if args.action == "assemble":
         if not args.platform:
             parser.error("--platform required")

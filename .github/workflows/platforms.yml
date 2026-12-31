@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  VERSION: v0.1.0-preview.1
+  VERSION: v0.1.0-preview.2
   PYTHONUTF8: '1'
   CARGO_TERM_COLOR: never
 jobs:
@@ -42,8 +42,11 @@ jobs:
       - if: runner.os != 'Windows'
         run: |
           python scripts/host-check.py
+          python scripts/import-check.py --bins target/release
           python scripts/smoke.py
           python scripts/worker-check.py --case local
+          python scripts/worker-publisher-check.py local
+          python scripts/worker-publisher-check.py faults
           python scripts/sync-check.py local
       - if: runner.os == 'macOS'
         run: |

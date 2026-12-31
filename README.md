@@ -5,8 +5,8 @@
 ## 选择平台
 
 - macOS 使用原生 SwiftUI 应用。以下归档、增量规则和恢复菜单说明适用于 macOS。
-- [Windows 与 Linux 桌面端](docs/portable-desktop.md)可浏览本地目录、筛选和查重。Windows 以本地 NTFS 为目标，未开放硬链接归档、存储写入和同步日志。
-- [Android](docs/android.md) 可独立浏览授权目录、直读 HTTPS 恢复点，并明确选择一个文件加密保留到手机。
+- [Windows 与 Linux 桌面端](docs/portable-desktop.md)可浏览本地目录、筛选、查重、整理集合、标记保留和纠正资料。Linux 可使用同卷硬链接归档。Windows 以本地 NTFS 为目标，未开放硬链接归档、存储写入和同步日志。
+- [Android](docs/android.md) 可独立浏览授权目录、直读 HTTPS 恢复点，选择一个文件加密保留到手机，或通过系统选择器把本机文件放入待交接队列。
 - [命令行与 Worker](docs/hosts.md) 可独立构建。具体功能以各平台工具的 `describe` 输出为准。
 
 请先阅读[验收记录](docs/acceptance.md)，试用时保留独立备份。[发布页](https://github.com/sprains-totem/PFS/releases)提供已发布的版本，下载后请对照同一版本的 `SHA256SUMS`。
@@ -31,7 +31,7 @@ open dist/PFS.app
 ## 命令行
 
 ```sh
-cargo build --locked --release -p pfs -p pfs-worker
+cargo build --locked --release --workspace
 target/release/pfs --help
 target/release/pfs add "/path/to/source"
 target/release/pfs add --backup "/path/to/backup"
@@ -51,11 +51,16 @@ target/release/pfs archive-run
 
 用 `--home DIR` 选用独立目录册。预览 10 分钟有效，目录册变化后需重新预览。重复提交返回原回执。Worker 可执行单轮扫描及已启用的增量归档，独占同一目录册的锁。也可按固定计划[复制和独立核验加密副本](docs/worker.md)。各工具的能力、格式版本及错误约定见[独立宿主与兼容性](docs/hosts.md)。
 
+## 单文件托管导入
+
+`pfs import VAULT KEY --source FILE` 从标准输入接收固定的导入请求。每项请求含操作 UUID、来源项 UUID、名称、完整 SHA-256 和长度。同 ID 重试不会重复创建资产。成功的 `committed_local` 只证明加密恢复点已在本机完整回读验证，不表示远端同步。省略 `--source` 可查询已受理请求，适用于源文件下线后。示例、边界及回归见[托管导入预览](docs/import.md)。
+
 ## 验证
 
 ```sh
 cargo test --locked --release -p pfs-core
 cargo run --release -p pfs-core --example benchmark -- 10000
+python3 scripts/import-check.py
 ```
 
 本仓库按 MIT 许可证发布。当前为早期实现，建议先用测试资料试用。
@@ -82,10 +87,10 @@ target/release/pfs-restore --vault /path/to/empty-vault --key /separate/location
 
 ## Android
 
-Android 调试包支持按系统授权只读浏览文件夹、照片与视频。可通过 HTTPS 直读 S3 兼容或 WebDAV 上的固定恢复点，也可导入一个经过核验的加密包，在飞行模式下搜索和预览。Android 与恢复 CLI 均可独立构建。见 [Android 安装、直读与离线回归](docs/android.md)。
+Android 调试包支持按系统授权只读浏览文件夹、照片与视频。通过「导入队列」可把所选文件复制到应用私有目录，在明确确认后导出明文交接包，并通过 CLI 导入本机加密恢复库。可通过 HTTPS 直读 S3 兼容或 WebDAV 上的固定恢复点，也可导入一个经过核验的加密包，在飞行模式下搜索和预览。Android 与恢复 CLI 均可独立构建。见 [Android 安装、直读与离线回归](docs/android.md)。
 
 ## 跨设备目录日志预览
 
-通过命令行在独立样本目录中演练离线排队、版本冲突、加密传输和手动交接。预览不改动本地原件或桌面目录册。见[同步预览操作与验证](docs/sync-preview.md)。
+通过命令行在独立样本目录中演练离线排队、版本冲突、加密传输和手动交接。macOS 与 Linux 可将测试日志的发布任务交给[显式授权的 Worker](docs/worker.md)。预览不改动本地原件或桌面目录册。见[同步预览操作与验证](docs/sync-preview.md)。
 
 各里程碑的实现、实测和缺口见 [TDD v2.5 验收记录](docs/acceptance.md)。

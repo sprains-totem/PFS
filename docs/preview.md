@@ -1,11 +1,25 @@
-# PFS 0.1.0 预览版
+# PFS 0.1.0 预览版 2
 
-建议用已有独立备份的样本资料试用。解压完整桌面包后，macOS 打开 PFS.app，Windows 和 Linux 运行 PFS Desktop 目录内的 PFSDesktop。四个独立命令行工具在 cli 目录。
+本版增加手机到电脑的文件交接、可恢复的单文件加密导入、桌面整理操作和 Worker 手动发布交接。建议先用有独立备份的文件试用。
 
-- macOS 支持本地分面、精确查重、增量硬链接归档和手动恢复点。应用使用本地临时签名，未经 Apple 公证。
-- Linux 和 Windows 桌面提供目录浏览、已知入口、原件打开和精确查重。Windows 仅面向本地 NTFS，不开放归档、远端写入或同步日志。
-- Android 8 及以上支持 ARM64 和 x86_64。debug APK 用于试装，调试证书可能随构建变化。unsigned APK 需自行签名，不能直接安装。HTTPS 恢复点可以选择一个文件加密保留，断网重启后仍需恢复密钥。
-- Worker 支持固定计划的加密副本复制和独立核验。命令行可在隔离目录演练多段日志重放和人工交接，尚未接入生产目录册。
-- 暂无自动清理、原件释放、自动接管或 Android 后台上传。请分开保管恢复密钥与密文，并验证另存恢复。
+## 从手机交接到电脑
 
-请核对 SHA256SUMS 和 release-manifest.json。桌面包内含各平台操作文档和验收范围。
+在 Android 中主动选择文件，检查操作 ID 和摘要，确认后导出交接包。**交接 ZIP 包含明文原件**，请保存在可信位置。解压到独立目录后，使用电脑端已初始化的恢复库执行下面的命令。
+
+    pfs import VAULT KEY --source payload.bin < request.json
+    pfs import VAULT KEY < request.json
+
+首次导入创建独立资产和版本。第二条命令可以在源文件离线时查回执。手机仅显示本地受理，电脑完整回读后才报告本地提交。要复制到本地独立目标、S3 兼容桶或 WebDAV，可用 pfs-storage 发布并验证恢复点。以上步骤不代表跨设备同步成功。
+
+## 桌面与 Worker
+
+- macOS、Windows、Linux 可整理静态和动态集合、标记保留、纠正日期和地点并编辑备注。macOS 和 Linux 支持同卷硬链接归档，确认前可看目标样例和跳过数。硬链接共享原件内容。
+- macOS 与 Linux 的 Worker 可在隔离日志里演练人工换代、未完成请求交接、断网重试和回执恢复。未启用生产发布、自动接管、原件释放、GC 或手机后台上传。
+
+## 安装与验证
+
+完整解压对应平台的压缩包。macOS 打开 PFS.app，Windows 和 Linux 运行 PFS Desktop 目录下的 PFSDesktop。四个独立命令行工具在 cli 目录。Windows 以本地 NTFS 为目标，关闭硬链接归档、远端写入和同步日志。macOS 应用临时签名，未经 Apple 公证。
+
+Android 8 及以上支持 ARM64 和 x86_64。debug APK 用于试装，构建间调试证书可能不同。unsigned APK 须另行签名。升级前请先保存未交接文件，卸载会清除应用私有数据。
+
+下载后对照 SHA256SUMS 和 release-manifest.json。包内 docs/acceptance.md 记录了测试环境与待验收范围。
