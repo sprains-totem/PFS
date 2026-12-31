@@ -208,7 +208,7 @@ internal class OfflineCache(context: Context) {
         syncDirectory()
     }
 
-    private fun input(asset: AssetFileDescriptor, job: Job): InputStream {
+    internal fun input(asset: AssetFileDescriptor, job: Job): InputStream {
         job.check()
         val fd = asset.fileDescriptor
         if (OsConstants.S_ISREG(Os.fstat(fd).st_mode)) return asset.createInputStream()

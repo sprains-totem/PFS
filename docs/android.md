@@ -15,11 +15,29 @@ export ANDROID_HOME=/path/to/android-sdk
 scripts/verify-android-apk.sh release apps/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 
-两种构建都会生成 arm64-v8a 和 x86_64 原生库，并自动检查 APK 的双 ABI、16 KiB ELF 加载段、清单属性和对应签名状态。第二条命令可单独复查未签名包。`release` 构建包含 Android Gradle Plugin 的 `lintVital` 检查。应用版本名为 `0.1.0-preview.1`，版本号为 3。签名、应用商店上传和实体设备兼容性仍需由发布方在自己的密钥环境完成。
+两种构建都会生成 arm64-v8a 和 x86_64 原生库，并自动检查 APK 的双 ABI、16 KiB ELF 加载段、清单属性和对应签名状态。第二条命令可单独复查未签名包。`release` 构建包含 Android Gradle Plugin 的 `lintVital` 检查。应用版本名为 `0.1.0-preview.2`，版本号为 4。签名、应用商店上传和实体设备兼容性仍需由发布方在自己的密钥环境完成。
 
 点击「选择文件夹」可授予一个目录的持久只读访问。点击「照片与视频」使用 MediaStore。Android 14 及以上可只授权选中的照片或视频。应用仅查询系统允许的范围。列表每页 30 项，文件名与类型可筛选，普通文件由设备已有应用打开。断开文件夹释放本应用的持久授权，源文件保留。
 
 本机浏览不联网。应用没有源写权限或后台采集任务。仅保存选择的文件夹授权标识和上次来源类型。文件名、媒体元数据和分页结果存在内存中。离开前台清空列表并取消查询，返回时重新检查权限。拒权和缩小权限不会生成删除记录。每次枚举最多 20,000 项，原生索引文本另设 16 MiB 预算。超出时提示选择更小范围。查询取消会通知系统提供方，过期结果不会回填。尚未用可控慢提供方验证取消延迟。
+
+## 在手机上导入并交接到本机库
+
+打开「导入队列」后点「选择文档」，使用系统 SAF 选择器挑选一个文件。应用通过临时只读授权读取来源两遍，再回读私有副本，比对完整 SHA-256 和长度。通过后才把冻结的文件副本和请求一起记为 `accepted_local`。此时手机仅在本机受理，原件仍保留在来源位置。
+
+- 手机私有队列位于应用的 `noBackupFilesDir/imports-v1`，与离线缓存分开。文件副本和请求以明文保存在应用私有目录，不需要云端密钥。每份最多 256 MiB，最多 128 项，预留 32 MiB 空间。清除应用数据或卸载会丢失这些未交接副本。
+- 冻结成功后无需保留文档读取授权。队列记录来源 URI 的 SHA-256，仅用于本机识别。相同 URI、文件名、内容与长度再次选择时，复用同一操作 ID。内容或文件名改变时新建操作，已冻结的旧副本仍可导出。提供方若返回新 URI，则按新来源处理。
+- 任务先在临时目录内完成写入和同步，再原子重命名为操作 ID。重启后恢复完整记录，丢弃未发布的临时副本。中断后如未看到受理记录，须重新选择原文件。
+- 在列表点按记录并核对操作 ID、文件名、长度和 SHA-256，确认「导出明文交接包」。使用系统选择器保存到可信位置。导出会重新核对冻结副本。ZIP 中只包含 `payload.bin` 和 `request.json`，两者都没有加密。不要发送到公开位置。中断后请丢弃未完成的输出包。
+
+在可信电脑上将自己导出的两个文件解压至独立空目录。对照手机核对 `request.json` 中的 `op_id`、`name`、`size`、`sha256`。用已初始化的 [PFS 本机库](import.md) 导入，保持这份请求不变。
+
+```sh
+pfs import "$VAULT" "$KEY" --source payload.bin < request.json
+pfs import "$VAULT" "$KEY" < request.json
+```
+
+第一条命令核对原文并导入，第二条按原请求查回执。即使已从手机导出，队列状态也保持 `accepted_local`。电脑的 `committed_local` 仅证明本机库的完整回读。移动端不会据此报告远端提交、备份覆盖或释放原件。此预览不自动上传，也不运行后台采集调度。
 
 ## 直接读取已发布的 HTTPS 恢复点
 
@@ -60,13 +78,15 @@ pfs-restore --vault /path/to/vault --key /separate/recovery.pfskey \
 
 ```sh
 python3 scripts/check-android.py --serial emulator-5554 --media
+python3 scripts/check-android-import.py --serial emulator-5554 --bins target/release
 python3 scripts/check-android.py --serial emulator-5554 --offline-only --keep-installed
 python3 scripts/check-android-https.py --serial emulator-5554 --minio /path/to/verified/minio
 ```
 
-脚本针对专用英文 Android 15 模拟器，写入合成样本到 Documents 和 Pictures 下的测试目录，并改变该安装的测试权限。须使用没有其他照片的模拟器。可加 `--keep-installed` 复用测试安装。
+脚本针对专用英文 Android 15 模拟器，写入合成样本到 Documents、Download 和 Pictures 下的测试目录，并改变该安装的测试权限。须使用没有其他照片且导入队列为空的模拟器。`check-android.py` 可加 `--keep-installed` 复用测试安装。交接测试还需先构建含 `import` 的 `pfs` 和 `pfs-restore`，可用 `--apk` 指定调试包。
 
 - Android 15 ARM64 Google APIs 镜像 AE3A.240806.043，4 KiB 页。真实 SAF 选择器、只读持久授权、中文子目录、三页与筛选、切到后台再返回、进程重启、撤回 SAF 授权均通过。63 个源文件前后摘要相同。
+- 主动导入测试通过 SAF 冻结 514,065 字节合成文档，核对重复选择仍为原操作 ID、残留临时目录清理、进程重启和编辑后新旧任务独立。通过系统选择器导出的 ZIP 已由本机 CLI 重复导入并返回同一回执，移除输入后可查询该回执，独立恢复字节与原样本相同。将队列中另一份合成副本改成相同长度的不同内容后，应用在写出前拒绝导出，并保留任务证据。
 - 同一镜像中的系统照片选择器只授权两张合成照片中的一张。列表、进程重启和系统权限报告均符合预期。撤销部分权限后冷启动无旧记录。两张源图片摘要未变。
 - 同一 ARM64 模拟器通过残留半包清理、256 MiB 限额拒绝、错误校验码、篡改密文拒绝、仅目录包缺件提示、飞行模式导入、错密钥和分页搜索。PNG、文本、WAV 跳转和播放均通过。应用到后台、重启和手动锁定后需重新解锁。明确释放后只清掉应用缓存，桌面源文件与手机导入样本的 SHA-256 均不变。
 - 同一镜像直读 MinIO RELEASE.2025-04-22T22-12-26Z 与 WsgiDAV 4.3.3。两者分别通过库头与清单校验、分页、文本、PNG、WAV 跳转和播放。每种后端的相同样本共 21 次已核验的对象 `206` GET，密文响应体合计 2,352,352 字节，含解码器预读。联调使用本机 HTTPS 桥和仅信任回环测试 CA 的独立安装包，常规包拒绝该证书。桥注入撤权、错误区间、重定向与忽略 Range。WebDAV 另测可选整件回退、篡改拒绝和超限拒绝。断开转发、切至后台与进程重启均实测。
@@ -74,4 +94,4 @@ python3 scripts/check-android-https.py --serial emulator-5554 --minio /path/to/v
 - 预览版调试包通过 APK v2 签名检查，未签名包通过标准 Gradle `lintVitalRelease` 和未签名状态检查。两个包均通过清单属性、双 ABI、16 KiB ZIP 和 ELF 加载段对齐检查。下载时以对应 GitHub Release 中的 `SHA256SUMS` 为准，各构建环境生成的调试证书可能不同。
 - M0 预览在 Apple Silicon macOS 宿主的 320×640 / 160 dpi 模拟器上，撤权后空列表的五次冷启动 `am start -W` 首次显示用时为 302、237、233、245、263 毫秒，中位数 245 毫秒。显示后立即采样 PSS 为 39,435–39,773 KiB，未测峰值。
 
-尚未验证实体设备、x86_64 模拟器运行、16 KiB 页设备运行、商业云、蜂窝网络或峰值内存与电量。尚无 M2 导入与后台续传、对外 DocumentsProvider 或 CloudMediaProvider。授权测试只覆盖 M01 中与本机只读相关的部分。
+尚未验证实体设备、x86_64 模拟器运行、16 KiB 页设备运行、商业云、蜂窝网络或峰值内存与电量。M2 只包含主动导入与手动交接预览，尚无自动采集、后台续传、权威发布回执、对外 DocumentsProvider 或 CloudMediaProvider。授权测试只覆盖 M01 中与本机只读相关的部分。

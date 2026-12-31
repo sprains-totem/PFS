@@ -16,6 +16,7 @@ def arguments():
     parser.add_argument('--adb', default='adb')
     parser.add_argument('--port', default=5037, type=int)
     parser.add_argument('--serial', required=True)
+    parser.add_argument('--apk', type=Path, default=ROOT / 'dist/PFS-Android-debug.apk')
     parser.add_argument('--keep-installed', action='store_true')
     parser.add_argument('--media', action='store_true', help='also test Android 15 selected-photo authorization')
     parser.add_argument('--offline', action='store_true', help='also exercise the encrypted offline preview')
@@ -386,7 +387,7 @@ def main():
     assert re.fullmatch(r'emulator-\d+', p.serial), 'Only a dedicated Android emulator is supported'
     assert shell('getprop', 'ro.kernel.qemu').strip() == b'1'
     assert shell('getprop', 'ro.build.version.sdk').strip() == b'35'
-    apk = ROOT / 'dist/PFS-Android-debug.apk'
+    apk = p.apk
     if p.offline_only:
         assert p.keep_installed or not shell('pm', 'path', PKG).strip(), 'Pass --keep-installed to reuse the lab install.'
         adb('install', '-r', str(apk))

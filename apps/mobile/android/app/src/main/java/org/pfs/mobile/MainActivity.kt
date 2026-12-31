@@ -106,6 +106,7 @@ class MainActivity : Activity() {
         button(sourceButtons, "选择文件夹") { selectFolder() }
         button(sourceButtons, "照片与视频") { selectMedia() }
         button(sourceButtons, "离线恢复点") { startActivity(Intent(this, OfflineActivity::class.java)) }
+        button(sourceButtons, "导入队列") { startActivity(Intent(this, ImportActivity::class.java)) }
         val controls = line(content)
         button(controls, "云端直读") {
             startActivity(Intent(this, OfflineActivity::class.java).putExtra(OfflineActivity.ONLINE, true))
