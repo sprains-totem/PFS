@@ -58,6 +58,9 @@ struct Failure: LocalizedError {
       "UNSUPPORTED_CATALOG": "此版本无法打开该目录册。请保留原件，并使用兼容版本。",
       "SOURCE_OVERLAP": "请选择独立的目录，来源、分类目录和应用数据不能互相嵌套。",
       "NOT_EMPTY": "首次创建分类目录时，请选择一个空文件夹。",
+      "UNCONFIRMED_RESULT": "无法确认操作结果。请重新读取目录册并核对，勿重复提交。",
+      "INVALID_NAME": "集合名称不能为空，且不能超过 200 个 UTF-8 字节。",
+      "UNKNOWN_SET": "集合已不存在，请刷新后重试。",
       "STALE_PLAN": "来源或目录册已经变化，请重新扫描并预览。",
       "SOURCE_OFFLINE": "来源离线，请重新连接后扫描。",
       "PERMISSION_REQUIRED": "当前范围无法访问文件，请重新授权。",
@@ -193,7 +196,10 @@ final class Engine: @unchecked Sendable {
   @Published var duplicates: JSON?
   @Published var sheet: String?
   @Published var grid = false
+  @Published private(set) var revision: Int?
   private var requestID = 0
+  private var inspectID = 0
+  var ready: Bool { revision != nil && busy.isEmpty && confirmation == nil }
   private var searchWork: Task<Void, Never>?
   var item: Asset? { assets.first { $0.id == selected } }
   var count: Int { summary["total"] as? Int ?? 0 }
@@ -205,6 +211,9 @@ final class Engine: @unchecked Sendable {
   }
   init(home: String? = nil) { engine = Engine(home: home) }
   func load(more: Bool = false) {
+    searchWork?.cancel()
+    if more && (cursor == nil || revision == nil) { return }
+    revision = nil
     requestID += 1
     let generation = requestID
     var request: JSON = ["action": "list", "filter": criteria]
@@ -212,7 +221,8 @@ final class Engine: @unchecked Sendable {
     engine.call(["request"], request) { [weak self] result in
       guard let self, generation == self.requestID else { return }
       do {
-        guard let data = try result.get() as? JSON, let page = data["page"] as? JSON else {
+        guard let data = try result.get() as? JSON, let page = data["page"] as? JSON,
+          let rev = page["revision"] as? Int else {
           throw Failure(reason: "数据格式不兼容")
         }
         let decode = JSONDecoder()
@@ -229,12 +239,27 @@ final class Engine: @unchecked Sendable {
         self.summary = data["summary"] as? JSON ?? [:]
         self.cursor = page["cursor"] as? String
         self.assets = more ? self.assets + list : list
-        if self.item == nil { self.selected = nil } else { self.inspect() }
-      } catch { self.error = error.localizedDescription }
+        self.revision = rev
+        if self.item == nil {
+          self.selected = nil
+          self.details = [:]
+        } else {
+          self.inspect()
+        }
+      } catch {
+        self.assets = []
+        self.details = [:]
+        self.summary = [:]
+        self.selected = nil
+        self.cursor = nil
+        self.error = error.localizedDescription
+      }
     }
   }
   func search() {
     searchWork?.cancel()
+    revision = nil
+    requestID += 1
     searchWork = Task {
       try? await Task.sleep(nanoseconds: 240_000_000)
       if !Task.isCancelled { load() }
@@ -246,22 +271,33 @@ final class Engine: @unchecked Sendable {
     filter = next
     text = filter.removeValue(forKey: "text") as? String ?? ""
     selected = nil
+    details = [:]
+    assets = []
+    summary = [:]
+    cursor = nil
     load()
   }
   func inspect() {
     details = [:]
-    guard let selected else { return }
+    inspectID += 1
+    let ticket = inspectID
+    let generation = requestID
+    guard let selected, revision != nil else { return }
     engine.call(["request"], ["action": "details", "asset": selected, "filter": criteria]) {
       result in
-      guard self.selected == selected else { return }
+      guard self.selected == selected, ticket == self.inspectID, generation == self.requestID else { return }
       do { self.details = try result.get() as? JSON ?? [:] } catch {
         self.error = error.localizedDescription
       }
     }
   }
   func open(_ asset: Asset, reveal: Bool = false) {
+    guard ready, asset.online, assets.contains(asset) else { return }
+    let generation = requestID
+    let selection = selected
     engine.call(["request"], ["action": "original", "asset": asset.id, "filter": self.criteria]) {
       result in
+      guard generation == self.requestID, self.selected == selection else { return }
       do {
         guard let path = (try result.get() as? JSON)?["path"] as? String else { return }
         let url = URL(fileURLWithPath: path)
@@ -320,41 +356,140 @@ final class Engine: @unchecked Sendable {
       self.run(["disable", source.id], "正在停用") { self.navigate("全部文件", "all") }
     }
   }
-  func preview(_ intent: JSON, confirm: Bool = false) {
+  private func changeDescription(_ intent: JSON, effects: JSON, count: Int) throws
+    -> (title: String, body: String, button: String, status: String)
+  {
+    let path = item?.path ?? ""
+    let set = sets.first { $0.id == intent["set"] as? String }
+    let sharing = "硬链接共享文件内容，编辑任一入口都会影响其他入口，不能作为独立备份。"
+    switch intent["op"] as? String {
+    case "archive", "archive-enable":
+      guard let target = intent["target"] as? String, let field = intent["by"] as? String,
+            let by = dimensions[field] else { throw Failure(reason: "分类目标或维度无效") }
+      let scope = "目标 · \(target)\n分类依据 · \(by)"
+      if intent["op"] as? String == "archive-enable" {
+        guard let source = sources.first(where: { $0.id == intent["source"] as? String })
+        else { throw Failure(reason: "SOURCE_OFFLINE") }
+        return ("启用增量归档？",
+                "工作来源 · \(source.path)\n\(scope)\n\n从下次扫描或分类更正后的新增内容开始创建同卷硬链接。已有内容不会补建。\(sharing)",
+                "启用", "已启用增量归档")
+      }
+      guard let sample = effects["sample"] as? [String], sample.count == min(count, 5),
+            let skipped = effects["skipped"] as? Int, skipped >= 0
+      else { throw Failure(reason: "分类预览缺少路径或跳过数") }
+      let paths = sample.joined(separator: "\n")
+      return ("创建 \(count) 个硬链接？",
+              "\(scope)\n当前筛选共 \(count + skipped) 项，跳过 \(skipped) 项。\(sharing)\n\n目标路径样例\n\(paths)",
+              "创建入口", "已创建 \(count) 个分类入口 · 预览跳过 \(skipped) 项")
+    case "save":
+      let name = intent["name"] as? String ?? ""
+      let mode = intent["dynamic"] as? Bool == true ? "动态规则" : "当前名单"
+      let summary = intent["filter"] == nil ? "空集合" : "\(mode)，当前筛选共命中 \(count) 项，包含其他页"
+      return ("保存“\(name)”？", "\(summary)。只在本机保存整理关系，原件保留。", "保存", "已保存集合")
+    case "pin":
+      let label = intent["value"] as? Bool == true ? "标记保留" : "取消保留标记"
+      return ("\(label)？", "\(path)\n\n只影响当前内容版本，内容发生变化后标记不会自动延续。", label, "已\(label)")
+    case "edit":
+      var lines = [path, ""]
+      for (key, label) in [("date", "日期"), ("place", "地点"), ("note", "备注")] where intent[key] != nil {
+        let value = intent[key] as? String ?? (key == "date" ? "自动" : "清除")
+        lines.append("\(label) · \(value)")
+      }
+      if !archives.isEmpty && (intent["date"] != nil || intent["place"] != nil) {
+        lines.append("已启用的增量归档可能会在后续处理时创建新的分类入口。")
+      }
+      return ("保存资料更正？", lines.joined(separator: "\n"), "保存", "已保存资料，来源文件未修改")
+    case "join", "leave":
+      guard let set, set.rule == nil else { throw Failure(reason: "UNKNOWN_SET") }
+      let label = intent["op"] as? String == "join" ? "加入" : "移出"
+      return ("\(label)“\(set.name)”？", "\(path)\n\n只修改集合关系，原件保留。", label, "已\(label)集合")
+    case "forget":
+      guard let set else { throw Failure(reason: "UNKNOWN_SET") }
+      return ("移除“\(set.name)”？", "将移除全部成员关系或规则。原件和其他集合保留。依赖本集合的动态规则可能失效。",
+              "移除集合", "已移除集合，原件保留")
+    default:
+      throw Failure(reason: "不支持该操作")
+    }
+  }
+
+  func preview(_ intent: JSON) {
+    guard ready, let revision, let op = intent["op"] as? String else { return }
+    let generation = requestID
+    let asset = intent["asset"] as? String
+    guard asset == nil || item?.id == asset else { return }
+    let current = {
+      self.requestID == generation && self.revision == revision && (asset == nil || self.item?.id == asset)
+    }
+    busy = "正在生成预览"
     engine.call(["request"], ["action": "preview", "intent": intent]) { result in
+      self.busy = ""
+      guard current() else {
+        self.status = "已切换选择，操作已取消"
+        return
+      }
       do {
-        guard let data = try result.get() as? JSON, let plan = data["plan"] as? String,
-          let effects = data["effects"] as? JSON
-        else { return }
-        let commit = { self.run(["request"], "正在应用", body: ["action": "commit", "plan": plan]) }
-        if intent["op"] as? String == "archive" {
-          let sample = (effects["sample"] as? [String] ?? []).joined(separator: "\n")
-          self.confirmation = Confirmation(
-            title: "创建 \(effects["count"] ?? 0) 个硬链接？",
-            body:
-              "跳过 \(effects["skipped"] ?? 0) 项。分类入口和原文件共享字节，在任一处直接编辑都会改变其他入口。硬链接不能用作备份。\n\n\(sample)",
-            button: "创建入口", accept: commit)
-        } else if intent["op"] as? String == "archive-enable" {
-          self.confirmation = Confirmation(
-            title: "启用增量归档？",
-            body: "此后扫描或更正分类时，可为新分类创建同卷硬链接。已知文件不会在启用时补建。分类入口和原件共享字节，编辑会影响两个位置。",
-            button: "启用", accept: commit)
-        } else if confirm {
-          self.confirmation = Confirmation(
-            title: "确认保存当前筛选？", body: "当前命中 \(effects["count"] ?? 0) 个文件。此操作只保存整理关系。", button: "保存",
-            accept: commit)
-        } else {
-          commit()
+        guard let data = try result.get() as? JSON, let plan = data["plan"] as? String, !plan.isEmpty,
+              let effects = data["effects"] as? JSON, let count = effects["count"] as? Int, count >= 0
+        else { throw Failure(reason: "核心未返回有效预览") }
+        guard data["revision"] as? Int == revision else {
+          self.load()
+          throw Failure(reason: "STALE_PLAN")
+        }
+        let text = try self.changeDescription(intent, effects: effects, count: count)
+        if op == "archive" && count == 0 {
+          self.status = "没有可创建的入口 · 跳过 \(effects["skipped"] ?? 0) 项"
+          return
+        }
+        self.confirmation = Confirmation(title: text.title, body: text.body, button: text.button) {
+          guard current(), self.busy.isEmpty else {
+            self.status = "已切换选择，操作已取消"
+            return
+          }
+          self.busy = "正在应用"
+          self.engine.call(["request"], ["action": "commit", "plan": plan]) { result in
+            self.busy = ""
+            defer { self.load() }
+            do {
+              guard let receipt = try result.get() as? JSON,
+                    receipt["plan"] as? String == plan, receipt["state"] as? String == "committed_local"
+              else { throw Failure(reason: "UNCONFIRMED_RESULT") }
+              let valid: Bool
+              switch op {
+              case "archive":
+                valid = receipt["count"] as? Int == count
+              case "archive-enable":
+                valid = receipt["archive_rule"] is String && receipt["archive_state"] as? String == "enabled"
+              case "save":
+                valid = receipt["id"] is String
+              default:
+                valid = receipt["ok"] as? Bool == true
+              }
+              guard valid else { throw Failure(reason: "UNCONFIRMED_RESULT") }
+              if op == "forget" && self.navigation == intent["set"] as? String {
+                self.title = "全部文件"
+                self.navigation = "all"
+                self.filter = [:]
+                self.text = ""
+              }
+              self.status = text.status
+            } catch {
+              self.status = "请核对操作结果"
+              self.error = error.localizedDescription
+            }
+          }
         }
       } catch { self.error = error.localizedDescription }
     }
   }
   func report() {
+    guard ready else { return }
+    let generation = requestID
     busy = "正在核对重复文件"
     var scope: JSON = [:]
     if let root = filter["root"] { scope["root"] = root }
     engine.call(["request"], ["action": "duplicates", "filter": scope]) { result in
       self.busy = ""
+      guard generation == self.requestID else { return }
       do {
         self.duplicates = try result.get() as? JSON
         self.sheet = "report"

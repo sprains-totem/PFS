@@ -88,12 +88,18 @@ struct Sidebar: View {
             link(
               set.name, set.id, set.rule == nil ? "rectangle.stack" : "slider.horizontal.3",
               set.rule ?? ["set": set.id])
+              .contextMenu {
+                Button("移除集合…", role: .destructive) {
+                  space.preview(["op": "forget", "set": set.id])
+                }.disabled(!space.ready)
+              }
           }
           Button {
             space.sheet = "save"
           } label: {
             Label("保存当前筛选", systemImage: "plus.circle")
           }.buttonStyle(.plain).foregroundStyle(accent).padding(.leading, 10).padding(.top, 6)
+            .disabled(!space.ready)
         }
       }
       Divider().padding(.bottom, 12)
@@ -185,8 +191,8 @@ struct Library: View {
             Button("提取照片拍摄日期") { space.run(["enrich"], "正在读取 EXIF") }
             Divider()
             Button("浏览恢复点与还原…") { space.history() }
-            Button("查看来源查重报告") { space.report() }
-            Button("保存当前筛选…") { space.sheet = "save" }
+            Button("查看来源查重报告") { space.report() }.disabled(!space.ready)
+            Button("保存当前筛选…") { space.sheet = "save" }.disabled(!space.ready)
             Button("管理增量归档…") { space.sheet = "archive-rules" }
             Menu("生成本地分类目录") {
               ForEach(["kind", "year", "place"], id: \.self) { key in
@@ -198,7 +204,7 @@ struct Library: View {
                   }
                 }
               }
-            }
+            }.disabled(!space.ready)
           } label: {
             Image(systemName: "ellipsis.circle")
           }.menuIndicator(.hidden).fixedSize()
@@ -263,7 +269,7 @@ struct Library: View {
         Alert(
           title: Text(c.title), message: Text(c.body),
           primaryButton: .default(Text(c.button), action: c.accept),
-          secondaryButton: .cancel(Text("取消")))
+          secondaryButton: .cancel(Text("取消")) { space.status = "已取消，未写入" })
       }
       .alert(
         "操作未完成",
@@ -356,7 +362,9 @@ struct AssetList: View {
           }
         }
       }.padding(12)
-      if space.cursor != nil { Button("载入下一页") { space.load(more: true) }.padding(.bottom) }
+      if space.cursor != nil {
+        Button("载入下一页") { space.load(more: true) }.padding(.bottom).disabled(!space.ready)
+      }
     }
   }
 }

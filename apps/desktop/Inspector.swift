@@ -11,6 +11,16 @@ struct Inspector: View {
   @EnvironmentObject var space: Space
   var asset: Asset
   @StateObject private var draft = EditDraft()
+  private var changes: JSON {
+    var values: JSON = [:]
+    for (key, value, old) in [
+      ("date", draft.date, asset.date_source == "人工更正" ? asset.date : ""),
+      ("place", draft.place, asset.place ?? ""), ("note", draft.note, asset.note ?? ""),
+    ] where value != old {
+      if value.isEmpty { values[key] = NSNull() } else { values[key] = value }
+    }
+    return values
+  }
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 13) {
@@ -30,13 +40,13 @@ struct Inspector: View {
         HStack {
           Button("打开原件") { space.open(asset) }.buttonStyle(.borderedProminent)
           Button("在访达中显示") { space.open(asset, reveal: true) }
-        }.disabled(!asset.online)
+        }.disabled(!asset.online || !space.ready)
         if asset.protected {
           Label("备份位置，受保护", systemImage: "lock.shield").foregroundStyle(.secondary)
         }
         Button(asset.pinned ? "取消保留标记" : "标记保留") {
           space.preview(["op": "pin", "asset": asset.id, "value": !asset.pinned])
-        }
+        }.disabled(!space.ready || asset.protected)
         Divider()
         Text("已知入口 \(asset.known) 个 · 系统报告 \(asset.links) 个").font(.headline)
         ForEach(space.details["paths"] as? [String] ?? [], id: \.self) { path in
@@ -49,42 +59,52 @@ struct Inspector: View {
         TextField("更正日期 YYYY-MM-DD", text: $draft.date)
         TextField("地点", text: $draft.place)
         TextField("备注", text: $draft.note, axis: .vertical).lineLimit(1...4)
-        Button("保存更正") {
-          var change: JSON = [
-            "op": "edit", "asset": asset.id, "place": draft.place, "note": draft.note,
-          ]
-          if draft.date.isEmpty { change["date"] = NSNull() } else { change["date"] = draft.date }
+        Button("保存更正…") {
+          var change = changes
+          change["op"] = "edit"
+          change["asset"] = asset.id
           space.preview(change)
-        }
+        }.disabled(!space.ready || changes.isEmpty)
         Text("更正只保存在本机目录册。清空日期后恢复自动取值。").font(.caption).foregroundStyle(.secondary)
         Divider()
         Text("所属集合").font(.headline)
-        ForEach(space.sets.filter { $0.rule == nil }) { set in
-          let joined = (space.details["sets"] as? [String] ?? []).contains(set.id)
-          Toggle(
-            set.name,
-            isOn: Binding(
-              get: { joined },
-              set: { on in
-                space.preview(["op": on ? "join" : "leave", "asset": asset.id, "set": set.id])
-              }))
+        if let memberships = space.details["sets"] as? [String] {
+          ForEach(space.sets.filter { $0.rule == nil }) { set in
+            let joined = memberships.contains(set.id)
+            HStack {
+              Text(set.name).lineLimit(2)
+              Spacer()
+              Button(joined ? "移出…" : "加入…") {
+                space.preview(["op": joined ? "leave" : "join", "asset": asset.id, "set": set.id])
+              }.disabled(!space.ready)
+            }
+          }
+        } else {
+          Text("正在核对集合成员…").font(.caption).foregroundStyle(.secondary)
         }
-        Button("新建集合…") { space.sheet = "save" }
+        Button("新建集合…") { space.sheet = "save" }.disabled(!space.ready)
       }.padding(18)
-    }.onAppear {
-      draft.place = asset.place ?? ""
-      draft.note = asset.note ?? ""
-      draft.date = asset.date_source == "人工更正" ? asset.date : ""
-    }
+    }.task(id: [asset.date, asset.date_source, asset.place, asset.note]) { syncDraft() }
+  }
+  private func syncDraft() {
+    draft.place = asset.place ?? ""
+    draft.note = asset.note ?? ""
+    draft.date = asset.date_source == "人工更正" ? asset.date : ""
   }
 }
 struct SaveView: View {
   @EnvironmentObject var space: Space
   @StateObject private var draft = EditDraft()
   var body: some View {
+    let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    let duplicate = space.sets.contains { $0.name == name }
     VStack(alignment: .leading, spacing: 18) {
       Text("保存到我的空间").font(.title2.bold())
       TextField("输入名称", text: $draft.name)
+      if duplicate || name.utf8.count > 200 {
+        Text(duplicate ? "已有同名集合，请换一个名称。" : "名称不能超过 200 个 UTF-8 字节。")
+          .font(.callout).foregroundStyle(.orange)
+      }
       Picker("方式", selection: $draft.mode) {
         Text("动态规则").tag(0)
         Text("当前名单").tag(1)
@@ -98,11 +118,11 @@ struct SaveView: View {
         Spacer()
         Button("取消") { space.sheet = nil }.keyboardShortcut(.cancelAction)
         Button("继续") {
-          var intent: JSON = ["op": "save", "name": draft.name, "dynamic": draft.mode == 0]
+          var intent: JSON = ["op": "save", "name": name, "dynamic": draft.mode == 0]
           if draft.mode != 2 { intent["filter"] = space.criteria }
           space.sheet = nil
-          space.preview(intent, confirm: draft.mode == 1)
-        }.disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          space.preview(intent)
+        }.disabled(name.isEmpty || duplicate || name.utf8.count > 200 || !space.ready)
           .keyboardShortcut(.defaultAction)
       }
     }.padding(26).frame(width: 440)
