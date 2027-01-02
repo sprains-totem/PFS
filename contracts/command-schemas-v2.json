@@ -1,0 +1,38 @@
+{
+  "supported_command_schemas": [1, 2],
+  "current_command_schema": 2,
+  "current_payload_schema": 2,
+  "commands": {
+    "entry.rename": {
+      "v2_required": ["expected_name_rev"],
+      "v2_forbidden": ["expected_parent_rev"],
+      "v1_legacy_rule": "map base_rev to expected_name_rev; compare exactly against entries.name_rev"
+    },
+    "entry.reparent": {
+      "v2_required": ["expected_parent_rev"],
+      "v2_forbidden": ["expected_name_rev"],
+      "v1_legacy_rule": "ALWAYS reject with UNSUPPORTED_COMMAND_SCHEMA"
+    },
+    "entry.update": {
+      "v2_required": ["expected_name_rev", "expected_parent_rev"],
+      "v2_forbidden": [],
+      "v1_legacy_rule": "ALWAYS reject with UNSUPPORTED_COMMAND_SCHEMA"
+    },
+    "asset.import": {"v2_required": ["import_id"], "idempotency": "op_id = import_id"},
+    "asset.display_name": {"v2_required": ["display_name"]},
+    "asset.trash": {"v2_required": ["asset_id"]},
+    "asset.restore": {"v2_required": ["asset_id"]},
+    "revision.create": {"v2_required": ["asset_id", "blob_id"]},
+    "membership.add": {"v2_required": ["collection_id", "asset_id"]},
+    "membership.remove": {"v2_required": ["collection_id", "asset_id"]},
+    "label.add": {"v2_required": ["label_id", "asset_id"]},
+    "label.remove": {"v2_required": ["label_id", "asset_id"]},
+    "fact.set": {"v2_required": ["asset_id", "field_key", "value_type", "value_json", "source", "override_state"]},
+    "entity.link": {"v2_required": ["src_type", "src_id", "predicate", "dst_type", "dst_id"]},
+    "view.update_rule": {"v2_required": ["view_id", "query_ast_json"]},
+    "placement.unlink": {"v2_required": ["entry_id"]},
+    "cache.evict": {"v2_required": ["target_id"]},
+    "history.capture": {"v2_required": ["roots", "layers"]},
+    "history.restore": {"v2_required": ["point_id", "layers", "mode"]}
+  }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "pfs-plugin-s3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pfs-model.workspace = true
+pfs-storage-contract.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+hex.workspace = true
+chrono.workspace = true
+ureq.workspace = true
+quick-xml.workspace = true
+url.workspace = true

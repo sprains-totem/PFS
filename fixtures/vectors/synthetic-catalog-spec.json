@@ -1,0 +1,141 @@
+{
+  "spec_id": "pfs.synthetic-catalog-spec",
+  "schema_version": 1,
+  "tdd_refs": ["§14.4", "§12.2", "Appendix E.3", "Appendix E.7"],
+  "purpose": "Deterministic synthetic catalog distribution spec for P0/P2/P4 performance benchmarking across 10k, 50k, and 200k records. Generators MUST use seeded PRNG for reproducible comparisons across commits and hosts.",
+  "reproducibility": {
+    "prng": "SplitMix64 or ChaCha8Rng (fixed seed documented per run)",
+    "default_seed": 20261227,
+    "charset": "UTF-8 including NFC/NFD Chinese names, ASCII filenames, emojis, and OS-reserved names for collision testing",
+    "required_report_metadata": [
+      "device_model_and_cpu",
+      "ram_total_mb",
+      "storage_media_type (nvme / ssd / hdd / sdcard)",
+      "os_and_kernel_version",
+      "filesystem_type (ext4 / btrfs / apfs / ntfs / exfat)",
+      "sqlite_version_and_pragmas (journal_mode, synchronous, foreign_keys, cache_size)",
+      "analyzer_and_model_versions (if enabled)",
+      "cache_state (cold vs warm OS page cache + SQLite page cache)",
+      "commit_sha_and_build_profile (release vs debug)"
+    ]
+  },
+  "scale_tiers": [
+    {
+      "tier_id": "tier_10k",
+      "asset_count": 10000,
+      "estimated_entry_count": 13500,
+      "estimated_revision_count": 12200,
+      "estimated_blob_count": 8800,
+      "estimated_fact_count": 65000,
+      "estimated_edge_count": 18000,
+      "directory_depth_max": 6,
+      "max_entries_per_directory": 800,
+      "collection_count": 25,
+      "label_count": 80,
+      "saved_view_count": 15,
+      "use_case": "Fast CI / developer baseline regression check."
+    },
+    {
+      "tier_id": "tier_50k",
+      "asset_count": 50000,
+      "estimated_entry_count": 68000,
+      "estimated_revision_count": 61000,
+      "estimated_blob_count": 44000,
+      "estimated_fact_count": 325000,
+      "estimated_edge_count": 90000,
+      "directory_depth_max": 7,
+      "max_entries_per_directory": 2500,
+      "collection_count": 80,
+      "label_count": 200,
+      "saved_view_count": 30,
+      "use_case": "Typical personal multi-year archive target."
+    },
+    {
+      "tier_id": "tier_200k",
+      "asset_count": 200000,
+      "estimated_entry_count": 270000,
+      "estimated_revision_count": 244000,
+      "estimated_blob_count": 176000,
+      "estimated_fact_count": 1300000,
+      "estimated_edge_count": 360000,
+      "directory_depth_max": 8,
+      "max_entries_per_directory": 5000,
+      "collection_count": 150,
+      "label_count": 500,
+      "saved_view_count": 50,
+      "use_case": "Heavy personal library stress target; surfaces N+1 queries, full-table memory loads, and missing indexes."
+    }
+  ],
+  "asset_kind_distribution": {
+    "image": {"share": 0.52, "extensions": ["heic", "jpg", "png", "webp", "dng"], "size_bytes_p50": 2621440, "size_bytes_p95": 14680064},
+    "video": {"share": 0.06, "extensions": ["mp4", "mov", "mkv"], "size_bytes_p50": 41943040, "size_bytes_p95": 314572800},
+    "document": {"share": 0.22, "extensions": ["pdf", "docx", "xlsx", "pptx", "md", "txt"], "size_bytes_p50": 131072, "size_bytes_p95": 6291456},
+    "invoice_receipt": {"share": 0.08, "extensions": ["pdf", "jpg", "png"], "size_bytes_p50": 327680, "size_bytes_p95": 2097152, "notes": "Carries doc.invoice.amount_minor, doc.issued_on, workflow.reimbursed."},
+    "audio": {"share": 0.04, "extensions": ["m4a", "mp3", "flac", "wav"], "size_bytes_p50": 5242880, "size_bytes_p95": 36700160},
+    "other": {"share": 0.08, "extensions": ["zip", "json", "csv", "bin"], "size_bytes_p50": 16384, "size_bytes_p95": 10485760}
+  },
+  "dedup_and_hardlink_distribution": {
+    "unique_single_entry_ratio": 0.72,
+    "hardlink_multi_entry_asset_ratio": 0.16,
+    "hardlink_links_per_asset": {"2_links": 0.70, "3_to_4_links": 0.25, "6_links_hotspot": 0.05},
+    "exact_duplicate_separate_asset_ratio": 0.12,
+    "duplicate_cluster_sizes": {"pair_2": 0.75, "group_3_to_5": 0.22, "group_6_to_10": 0.03},
+    "notes": "Exercises D01 (six hardlinks MUST NOT trigger 6 full-content digest reads), exact dedup ledger (W, C, replaceable = min(C, max(0, W-1))), and backup exclusion."
+  },
+  "facet_and_unknown_distribution": {
+    "time_span_years": 8,
+    "year_skew": "Heavy-tailed recent years (last 2 years hold ~45% of assets).",
+    "core_when_unknown_ratio": 0.08,
+    "photo_place_populated_ratio": 0.55,
+    "photo_place_unknown_ratio": 0.45,
+    "person_id_populated_ratio": 0.25,
+    "doc_invoice_reimbursed_true_ratio": 0.45,
+    "doc_invoice_reimbursed_false_ratio": 0.35,
+    "doc_invoice_reimbursed_unknown_ratio": 0.20,
+    "multi_label_per_asset": {"0_labels": 0.25, "1_to_3_labels": 0.60, "4_to_8_labels": 0.15},
+    "human_override_ratio": 0.05,
+    "stale_revision_ratio": 0.12,
+    "failed_analyzer_fact_ratio": 0.03,
+    "notes": "Exercises three-valued NOT semantics, explicit unknown buckets, permutation invariance, and human override precedence."
+  },
+  "fts_corpus_spec": {
+    "description": "Mixed Chinese/English synthetic text for §12.2 FTS5 bigram benchmark (optional P0/P4 phase).",
+    "required_token_patterns": [
+      "Chinese reduplicated words (叠词), e.g., 慢慢整理, 好好复盘, 星星点灯",
+      "Cross-field boundaries (title vs OCR body vs label)",
+      "English filenames and extensions (e.g., invoice_2025_Q4_final.pdf, IMG_20261001.heic)",
+      "Quoted exact phrases",
+      "Explicit boolean queries (AND / OR / NOT with unknown fields)"
+    ],
+    "avg_doc_text_chars": 1200,
+    "long_doc_outlier_ratio": 0.02,
+    "long_doc_outlier_chars": 80000
+  },
+  "workload_queries": [
+    {"id": "q_list_page_initial", "desc": "Initial space browse page (limit=100, default sort)."},
+    {"id": "q_list_page_cursor_deep", "desc": "Deep keyset cursor pagination at offset ~50%."},
+    {"id": "q_facet_single_kind", "desc": "Count buckets for core.kind including explicit unknown bucket."},
+    {"id": "q_facet_cross_kind_year_place", "desc": "3-dimension cross-facet drill-down with permutation invariance check."},
+    {"id": "q_three_valued_not", "desc": "Filter NOT(workflow.reimbursed = true) ensuring unknown (20%) is excluded from match."},
+    {"id": "q_or_with_outer_scope", "desc": "Active scope AND (kind=invoice OR label=important) verifying outer scope cannot be bypassed by OR."},
+    {"id": "q_origin_lookup", "desc": "OriginsAndProtection reverse lookup for a 6-hardlink asset."},
+    {"id": "q_dedup_ledger", "desc": "Exact duplicate report computing W, C, replaceable = min(C, max(0, W-1)), backup excluded."},
+    {"id": "q_fts_mixed", "desc": "FTS5 search covering reduplicated Chinese words, English filename, quoted phrase, and cross-field match (when text indexed)."}
+  ],
+  "measured_metrics": [
+    {"metric": "initial_scan_wall_ms", "unit": "ms", "phase": "P0", "required": true},
+    {"metric": "digest_full_read_count", "unit": "count", "phase": "P0", "required": true, "invariant": "Must equal unique (volume_scope, file_id) candidate count — NOT total hardlink entry count."},
+    {"metric": "digest_bytes_read", "unit": "bytes", "phase": "P0", "required": true},
+    {"metric": "page_query_p50_ms", "unit": "ms", "phase": "P0", "required": true},
+    {"metric": "page_query_p95_ms", "unit": "ms", "phase": "P0", "required": true},
+    {"metric": "facet_query_p50_ms", "unit": "ms", "phase": "P0", "required": true},
+    {"metric": "facet_query_p95_ms", "unit": "ms", "phase": "P0", "required": true},
+    {"metric": "sqlite_index_size_bytes", "unit": "bytes", "phase": "P0", "required": true},
+    {"metric": "peak_rss_mb", "unit": "MB", "phase": "P0", "required": true},
+    {"metric": "ocr_throughput_pages_per_min", "unit": "pages/min", "phase": "P4", "required": false},
+    {"metric": "thumbnail_cache_hit_rate", "unit": "ratio", "phase": "P2/P4", "required": false},
+    {"metric": "cloud_range_traffic_bytes", "unit": "bytes", "phase": "P2/M1", "required": false},
+    {"metric": "mobile_power_mah_per_hour", "unit": "mAh/h", "phase": "M1/M2", "required": false}
+  ],
+  "note_on_budgets": "TDD v2.5 §14.4 mandates measuring and reporting these distributions across 10k/50k/200k records rather than asserting unmeasured pass/fail latency constants. Record actual measured baselines with full environment metadata before setting regression thresholds."
+}

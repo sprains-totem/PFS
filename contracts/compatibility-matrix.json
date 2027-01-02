@@ -1,0 +1,22 @@
+{
+  "sdk_api": 1,
+  "plugin_api": 1,
+  "db_schema_version": 25,
+  "vault_format_version": 1,
+  "command_schema_min_read": 1,
+  "command_schema_max_write": 2,
+  "cipher_profile": "rclone-crypt-xsalsa20poly1305-v1",
+  "metadata_cipher": "xchacha20poly1305-v1",
+  "blob_id_scheme": "hmac-sha256(k_id, sha256(plaintext))-hex-lower",
+  "official_plugins": [
+    {"plugin_id": "local", "version": "0.1.0", "plugin_api": 1, "config_schema": 1, "bundled": true},
+    {"plugin_id": "s3", "version": "0.1.0", "plugin_api": 1, "config_schema": 1, "bundled": true},
+    {"plugin_id": "webdav", "version": "0.1.0", "plugin_api": 1, "config_schema": 1, "bundled": true}
+  ],
+  "hosts": {
+    "desktop": {"min_sdk_api": 1, "features": ["base", "vault", "filing", "publisher", "backup"]},
+    "mobile_android": {"min_sdk_api": 1, "features": ["base", "vault"]},
+    "worker": {"min_sdk_api": 1, "features": ["base", "vault", "filing", "publisher", "backup"]},
+    "recovery_cli": {"min_sdk_api": 1, "features": ["base", "vault", "backup"]}
+  }
+}

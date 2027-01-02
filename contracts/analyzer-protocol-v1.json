@@ -1,0 +1,275 @@
+{
+  "contract_id": "pfs.analyzer-protocol",
+  "schema_version": 1,
+  "protocol_version": 1,
+  "tdd_refs": ["§4.4", "§10 (facts, entity_edges, jobs)", "§12.1", "§12.2", "§13.1", "§15"],
+  "field_registry_ref": "contracts/field-registry.json",
+  "ddl_ref": "contracts/schema/ddl-v2.5.sql",
+  "principles": [
+    "All analyzers are optional, replaceable, and rebuildable from authoritative asset_revisions + human override ledger.",
+    "Analyzer failures NEVER block asset import, file browsing, backup, or restore; record failure fact and retain the file.",
+    "Model outputs are suggestions until confirmed by the user; AI tags MUST NOT masquerade as human tags.",
+    "Batch application of AI suggestions MUST preview sample items and impact count before committing.",
+    "No remote model egress (plaintext, images, thumbnails, OCR text, exact GPS, face data, filenames, paths, or reversible digests) without an explicit, scoped, revocable consent grant."
+  ],
+  "phase_ordering": [
+    {
+      "phase": 1,
+      "delivery_stage": "P0",
+      "default_enabled": true,
+      "execution_default": "local_only",
+      "analyzers": ["metadata"],
+      "description": "Deterministic file type/magic detection, EXIF/XMP/media duration/dimensions/timestamps, basic encoding metadata."
+    },
+    {
+      "phase": 2,
+      "delivery_stage": "P0/P4",
+      "default_enabled": false,
+      "execution_default": "local_only",
+      "analyzers": ["documents", "ocr"],
+      "description": "Text extraction for plain text/Markdown/PDF/Office documents and optional local OCR for scans, screenshots, and receipts."
+    },
+    {
+      "phase": 3,
+      "delivery_stage": "P4",
+      "default_enabled": false,
+      "execution_default": "local_only_opt_in_required",
+      "analyzers": ["face", "vision"],
+      "description": "Explicit opt-in only: person/face detection & clustering, VLM scene description/tagging, and perceptual similarity. Must disclose model, resource budget, storage path, and privacy scope before enabling."
+    },
+    {
+      "phase": 4,
+      "delivery_stage": "P5",
+      "default_enabled": false,
+      "execution_default": "explicit_opt_in_deferred",
+      "analyzers": ["audio_transcription", "embedding_vector"],
+      "description": "Deferred optional modules. Vector embeddings require explicit model_id, dimension, quantization, distance_metric, deletion cascade, privacy scope, and explainability source."
+    }
+  ],
+  "enums": {
+    "ExecutionMode": ["local_only", "remote_consented"],
+    "AnalyzerRunStatus": [
+      "succeeded",
+      "partial",
+      "failed",
+      "cancelled",
+      "skipped_stale",
+      "blocked_consent",
+      "skipped_budget"
+    ],
+    "FactStatus": [
+      "processed",
+      "not_applicable",
+      "no_value",
+      "failed",
+      "unprocessed"
+    ],
+    "OverrideState": [
+      "none",
+      "suggested",
+      "confirmed",
+      "override",
+      "locked",
+      "rejected"
+    ],
+    "SensitivityClass": [
+      "public_structural",
+      "private_content",
+      "sensitive_location",
+      "sensitive_financial",
+      "sensitive_biometric"
+    ],
+    "InputKind": [
+      "blob_ref",
+      "local_path_readonly",
+      "derived_text",
+      "prior_fact",
+      "thumbnail_ref"
+    ]
+  },
+  "input_envelope": {
+    "description": "Dispatched to an analyzer via Core jobs queue with frozen revision identity and fencing token.",
+    "required_fields": {
+      "request_id": "string (UUID)",
+      "space_id": "string (UUID)",
+      "asset_id": "string (UUID)",
+      "revision_id": "string (UUID; MUST match target immutable asset_revision)",
+      "expected_current_rev_id": "string (UUID; fencing check at commit time)",
+      "analyzer_id": "string (stable ID, e.g. 'pfs.analyzer.metadata')",
+      "version": "string (semver of analyzer implementation)",
+      "execution_mode": "ExecutionMode",
+      "inputs": "InputDescriptor[]",
+      "created_seq": "i64 (catalog seq when job was enqueued)"
+    },
+    "optional_fields": {
+      "model_id": "string | null (required for OCR/face/vision/embedding ML analyzers)",
+      "model_version": "string | null",
+      "model_license": "string | null",
+      "consent_grant_id": "string | null (REQUIRED when execution_mode == 'remote_consented' or analyzer sensitivity requires opt-in)",
+      "locale_hints": "string[] (e.g. ['zh-CN', 'en'])",
+      "resource_budget": {
+        "max_duration_ms": "u64",
+        "max_memory_mb": "u32",
+        "max_input_bytes": "u64",
+        "allow_metered_network": "bool (default false)"
+      }
+    },
+    "InputDescriptor": {
+      "kind": "InputKind",
+      "ref_id": "string (opaque handle or read-only snapshot ref; never writable source handle)",
+      "sha256": "string | null (64 lowercase hex chars if frozen local bytes)",
+      "media_type": "string | null",
+      "byte_range": "object { offset: u64, length: u64 } | null",
+      "sensitivity_class": "SensitivityClass"
+    }
+  },
+  "output_envelope": {
+    "description": "Unified analyzer result contract aligned with TDD v2.5 §12.1 required fields.",
+    "required_fields": {
+      "asset_id": "string (UUID)",
+      "revision_id": "string (UUID)",
+      "analyzer_id": "string",
+      "version": "string (semver)",
+      "inputs": "InputDescriptor[] (echoed frozen inputs for reproducibility and stale check)",
+      "outputs": "AnalyzerOutputItem[]",
+      "confidence": "number | null (0.0..=1.0 aggregate confidence; null for deterministic parsers if N/A)",
+      "warnings": "string[] (redacted warning codes/messages; NO raw sensitive text, paths, or GPS)",
+      "created_seq": "i64"
+    },
+    "optional_fields": {
+      "request_id": "string (UUID matching input request_id)",
+      "status": "AnalyzerRunStatus (default 'succeeded')",
+      "duration_ms": "u64",
+      "model_id": "string | null",
+      "model_version": "string | null",
+      "model_digest": "string | null",
+      "error": "object { code: ErrorCode, message: string (redacted), retryable: bool, next_step: string } | null"
+    },
+    "AnalyzerOutputItem": {
+      "variants": {
+        "fact_candidate": {
+          "output_kind": "'fact'",
+          "field_key": "string (validated against contracts/field-registry.json or namespaced extension marked experimental)",
+          "value_type": "string",
+          "value_json": "string (canonical JSON value; null when status != 'processed')",
+          "status": "FactStatus",
+          "confidence": "number | null (0.0..=1.0)",
+          "source": "string (format: 'analyzer:<analyzer_id>' or 'model:<model_id>')",
+          "override_state": "OverrideState ('none' for deterministic parsers, 'suggested' for probabilistic ML)",
+          "evidence_span": "object { page?: u32, char_start?: u64, char_end?: u64, bbox?: [f32,f32,f32,f32], timestamp_ms?: u64 } | null"
+        },
+        "entity_edge_candidate": {
+          "output_kind": "'edge'",
+          "src_type": "string ('asset' | 'entity')",
+          "src_id": "string",
+          "predicate": "string (e.g. 'depicts_person', 'shot_at', 'issued_by', 'part_of_event')",
+          "dst_type": "string",
+          "dst_id": "string",
+          "confidence": "number | null (0.0..=1.0)",
+          "provenance": "string ('analyzer:<analyzer_id>')",
+          "status": "'suggested' (never auto-confirmed for biometric or identity links)"
+        },
+        "text_segment": {
+          "output_kind": "'text_segment'",
+          "field_key": "string (e.g. 'ext.doc.body_text', 'ext.ocr.text')",
+          "text": "string (stored locally in encrypted/protected index only; NEVER logged or auto-uploaded)",
+          "language": "string | null",
+          "page_or_offset": "object | null",
+          "confidence": "number | null",
+          "fts_indexable": "bool"
+        },
+        "embedding_candidate": {
+          "output_kind": "'embedding'",
+          "model_id": "string",
+          "model_version": "string",
+          "dimension": "u32",
+          "quantization": "string (e.g. 'f32', 'f16', 'i8')",
+          "distance_metric": "string ('cosine' | 'l2' | 'dot')",
+          "vector_ref": "string (local derived store handle)",
+          "sensitivity_class": "SensitivityClass",
+          "explainability_source": "string (which input slice generated this vector)"
+        }
+      }
+    }
+  },
+  "fact_status_semantics": {
+    "processed": "Analyzer ran successfully and extracted a concrete value.",
+    "not_applicable": "Analyzer determined field does not apply to this media type (e.g., EXIF camera model on a plain .txt file). Excluded from error alerts.",
+    "no_value": "Analyzer ran successfully and confirmed no value is present (e.g., photo has no GPS tag).",
+    "failed": "Analyzer attempted extraction and failed (corrupt header, timeout, unsupported subformat). File remains intact; eligible for unknown bucket + retry diagnostics.",
+    "unprocessed": "Analyzer has not yet run on this revision (or was disabled/pending consent). Shown in 'unknown / unanalyzed' facet bucket, never conflated with false or empty."
+  },
+  "stale_on_new_revision": {
+    "fencing_check": "Before committing any AnalyzerOutputEnvelope, Core checks inside a single SQLite transaction that assets.current_rev_id == envelope.revision_id AND assets.current_rev_id == input.expected_current_rev_id.",
+    "on_mismatch": "Output MUST NOT overwrite or write live facts for the newer current_rev_id. Core records status='skipped_stale' (or stores strictly bound to the historical revision_id marked stale) and discards it from active facet/search indexes.",
+    "on_new_revision_arrival": [
+      "All analyzer-generated facts bound to prior revision_id are immediately marked stale for current-state views and facet buckets.",
+      "Historical revision facts may be retained strictly for history/time-travel inspection (§9.4).",
+      "User-asserted asset-scoped facts and manual overrides (e.g., workflow.reimbursed, asset display name, manual labels, human-corrected metadata) are NEVER deleted when a new revision arrives or when an analyzer reruns.",
+      "Revision-scoped human overrides are surfaced for review on new revisions rather than silently discarded or silently copied if content changed."
+    ],
+    "idempotent_rerun": "Re-running (analyzer_id, version) on the same revision_id replaces only prior non-overridden facts from that analyzer_id; it never deletes facts from other analyzers or any user override."
+  },
+  "human_override_precedence": {
+    "rank_order_highest_to_lowest": [
+      {"rank": 1, "level": "human_locked_or_override", "source": "user", "override_states": ["locked", "override", "rejected"], "rule": "Absolute precedence. Analyzer reruns MUST NEVER overwrite, erase, or re-suggest a rejected value as active."},
+      {"rank": 2, "level": "human_confirmed", "source": "user_confirmed_ai", "override_states": ["confirmed"], "rule": "User explicitly approved an AI suggestion. Future analyzer runs record differing candidates as conflicts/suggestions only, never silent overwrite."},
+      {"rank": 3, "level": "deterministic_analyzer_current_rev", "source": "analyzer:<id>", "override_states": ["none"], "rule": "Deterministic parsing (metadata/documents) matching current_rev_id."},
+      {"rank": 4, "level": "ml_suggestion_current_rev", "source": "analyzer:<id>|model:<id>", "override_states": ["suggested"], "rule": "Probabilistic OCR/face/vision output. Shown with provenance badge 'AI suggestion'; batch apply requires preview of sample items and impact."},
+      {"rank": 5, "level": "stale_prior_revision", "source": "any_analyzer", "override_states": ["none", "suggested"], "rule": "Bound to superseded revision_id. Excluded from current facet/search index; visible only in history view."},
+      {"rank": 6, "level": "unknown_or_failed", "source": "none", "override_states": ["none"], "rule": "Represented in explicit 'unknown / unanalyzed' facet bucket; three-valued NOT semantics exclude unknown from both match and negated match unless explicitly requested."}
+    ],
+    "rejection_tombstone_rule": "When a user rejects an AI label, tag, or face match (override_state='rejected'), Core stores the rejection keyed by (asset_id, field_key or predicate, normalized_value/dst_id) so future reruns cannot resurrect the rejected claim.",
+    "ddl_mapping": "Maps directly to facts(fact_id, asset_id, revision_id, field_key, value_type, value_json, source, confidence, override_state, analyzer_version, changed_seq) and entity_edges(edge_id, src_type, src_id, predicate, dst_type, dst_id, provenance, status, version_ref, changed_seq)."
+  },
+  "privacy_and_remote_model_consent_gates": {
+    "default_policy": "local_only",
+    "remote_egress_prohibited_without_consent": [
+      "raw file plaintext or document text",
+      "images, video frames, or thumbnails",
+      "OCR extracted text",
+      "exact GPS coordinates or sensitive place names",
+      "face crops, face embeddings, or person identity clusters",
+      "invoice numbers, bank/tax IDs, or financial amounts",
+      "original filenames, local paths, or user query strings",
+      "reversible hashes/digests (e.g., SHA256 of known low-entropy content or filenames)"
+    ],
+    "consent_grant_schema": {
+      "grant_id": "string (UUID)",
+      "analyzer_id": "string",
+      "scope": "space_id | asset_selection",
+      "endpoint_origin": "string | null (required for remote_consented)",
+      "model_id": "string",
+      "allowed_sensitivity_classes": "SensitivityClass[]",
+      "resource_disclosure_shown": "bool (model, CPU/GPU/RAM/disk estimate, network cost)",
+      "retention_disclosure": "string (local storage path, cloud retention statement, deletion method)",
+      "granted_at_ms": "i64",
+      "expires_at_ms": "i64 | null",
+      "revocable": true
+    },
+    "gate_enforcement": [
+      "If execution_mode == 'remote_consented' and consent_grant_id is missing, expired, revoked, or excludes an input's sensitivity_class, abort immediately with status='blocked_consent' and zero bytes sent.",
+      "High-sensitivity analyzers (face, vision) require explicit per-feature opt-in even when execution_mode == 'local_only'.",
+      "Deleting or disabling an analyzer/model removes its derived embeddings/caches upon user request without touching authoritative asset_revisions or human facts.",
+      "Logs and error envelopes MUST redact OCR text, GPS, filenames, paths, prompts, and raw model responses (§15)."
+    ],
+    "natural_language_view_guardrail": "Natural-language query helpers (§12.2) emit candidate Query AST JSON only. UI displays parsed rules and sample matches before saving; unmappable conditions enter 'pending_confirmation' and MUST NEVER default to matching the entire library."
+  },
+  "search_and_fts_requirements": {
+    "fts_engine": "SQLite FTS5 (local derived rebuildable table; excluded from unencrypted cloud uploads).",
+    "chinese_indexing": "Dictionary-free Chinese bigram indexing + optional tokenizer ranking.",
+    "required_benchmark_cases": [
+      "Chinese reduplicated words (叠词)",
+      "cross-field boundaries",
+      "English filenames and extensions",
+      "quoted exact phrases",
+      "explicit boolean logic (AND / OR / NOT with three-valued unknown)"
+    ],
+    "result_transparency": "Search results MUST surface matched field, fact source (user vs analyzer), and explicit 'unknown / unanalyzed' state.",
+    "vector_index_requirements": "Optional / deferred (P5). Must declare model_id, dimension, quantization, deletion cascade, privacy scope, and explainability source; default local-only."
+  },
+  "failure_and_rebuild_policy": {
+    "non_blocking": "Analyzer crashes, timeouts, missing model weights, or missing consent leave asset records intact and accessible.",
+    "full_rebuild": "Derived facts (source != user), text segments, FTS5 tables, trigram indexes, and embedding stores may be wiped and rebuilt deterministically from authoritative revisions + human override ledger."
+  }
+}

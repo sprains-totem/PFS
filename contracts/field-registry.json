@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "fields": [
+    {"key": "core.kind", "type": "enum", "cardinality": "single", "scope": "asset", "allowed_ops": ["eq", "in", "exists", "is_unknown"], "searchable": true, "sensitive": false, "version": 1},
+    {"key": "core.when", "type": "timestamp_tz", "cardinality": "single", "scope": "asset", "allowed_ops": ["range", "calendar_year", "relative_period", "exists", "is_unknown"], "searchable": true, "sensitive": false, "version": 1},
+    {"key": "core.month", "type": "string", "cardinality": "single", "scope": "asset", "allowed_ops": ["eq", "in", "exists", "is_unknown"], "searchable": true, "sensitive": false, "version": 1},
+    {"key": "core.ext", "type": "string", "cardinality": "single", "scope": "asset", "allowed_ops": ["eq", "in", "exists", "is_unknown"], "searchable": true, "sensitive": false, "version": 1},
+    {"key": "core.size_bytes", "type": "integer", "cardinality": "single", "unit": "bytes", "scope": "revision", "allowed_ops": ["eq", "range", "exists", "is_unknown"], "searchable": false, "sensitive": false, "version": 1},
+    {"key": "photo.place", "type": "entity_id", "cardinality": "multi", "scope": "revision", "allowed_ops": ["has", "has_all", "exists", "is_unknown"], "searchable": true, "sensitive": true, "version": 1},
+    {"key": "person.id", "type": "entity_id", "cardinality": "multi", "scope": "revision", "allowed_ops": ["has", "has_all", "exists", "is_unknown"], "searchable": true, "sensitive": true, "version": 1},
+    {"key": "doc.invoice.amount_minor", "type": "money_minor", "cardinality": "single", "unit": "iso4217_minor", "scope": "revision", "allowed_ops": ["eq", "range", "exists", "is_unknown"], "searchable": true, "sensitive": true, "version": 1},
+    {"key": "doc.issued_on", "type": "calendar_date", "cardinality": "single", "scope": "revision", "allowed_ops": ["eq", "range", "calendar_year", "relative_period", "exists", "is_unknown"], "searchable": true, "sensitive": false, "version": 1},
+    {"key": "workflow.reimbursed", "type": "boolean", "cardinality": "single", "scope": "asset", "allowed_ops": ["eq", "exists", "is_unknown"], "searchable": true, "sensitive": false, "version": 1},
+    {"key": "collection.id", "type": "entity_id", "cardinality": "multi", "scope": "asset", "allowed_ops": ["has", "has_all"], "searchable": true, "sensitive": false, "version": 1},
+    {"key": "label.id", "type": "entity_id", "cardinality": "multi", "scope": "asset", "allowed_ops": ["has", "has_all"], "searchable": true, "sensitive": false, "version": 1}
+  ]
+}

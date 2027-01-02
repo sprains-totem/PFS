@@ -1,0 +1,122 @@
+// UniFFI Interface Definition Language (UDL) for Personal Data Space Core SDK
+// Aligned with TDD v2.5 §6.2.1, §6.3, §11.2, and Android `UniFFiPfsCoreBridge.kt`.
+//
+// Wire contract:
+// - Every `invoke` call returns a UTF-8 JSON envelope:
+//     Success: {"ok": <payload>}
+//     Failure: {"error": PfsError}
+// - Uncompiled Cargo features return ErrorCode::FEATURE_DISABLED without altering
+//   the semantics of any shared method (SDK01).
+// - Sensitive credentials, tokens, and authorization headers are redacted before
+//   crossing the FFI boundary (§15).
+
+namespace pfs_sdk {
+    /// Query static compiled SDK versions and enabled feature flags without opening a DB.
+    string describe_static_json();
+};
+
+enum ErrorCode {
+    "SOURCE_OFFLINE",
+    "PERMISSION_REQUIRED",
+    "READ_ONLY_VIEW",
+    "AMBIGUOUS_ACTION",
+    "REV_CONFLICT",
+    "UNSUPPORTED_COMMAND_SCHEMA",
+    "RULE_UNAVAILABLE",
+    "CURSOR_EXPIRED",
+    "QUOTA",
+    "RETRY_LATER",
+    "INTEGRITY_FAILED",
+    "FORK_DETECTED",
+    "INCOMPLETE_BACKUP",
+    "STALE_PLAN",
+    "INVALID_INPUT",
+    "NOT_FOUND",
+    "FEATURE_DISABLED",
+    "STORAGE_ERROR",
+    "INTERNAL_ERROR",
+};
+
+dictionary PfsError {
+    ErrorCode code;
+    string message;
+    boolean retryable;
+    string next_step;
+    string? op_id;
+};
+
+dictionary VersionsAndFeatures {
+    u32 sdk_api;
+    u32 plugin_api;
+    u32 db_schema_version;
+    u32 vault_format_version;
+    u32 command_schema_min_read;
+    u32 command_schema_max_write;
+    sequence<string> enabled_features;
+};
+
+enum ReadPurpose {
+    "preview",
+    "thumbnail",
+    "stream",
+    "export",
+};
+
+enum JobState {
+    "queued",
+    "running",
+    "paused",
+    "needs_review",
+    "done",
+    "failed",
+    "cancelled",
+};
+
+[Error]
+interface PfsSdkError {
+    Domain(ErrorCode code, string message, boolean retryable, string next_step, string? op_id);
+};
+
+interface PfsSdkBridge {
+    /// Open a persistent or in-memory Core SDK instance from JSON `SdkConfig`.
+    [Throws=PfsSdkError]
+    constructor(string config_json);
+
+    /// Generic JSON envelope dispatcher matching `UniFFiNativeSymbols.pfsFfiInvoke`:
+    /// - `sdk.describe`
+    /// - `storage.list_plugins` / `storage.list_instances` / `storage.probe`
+    /// - `catalog.attach_source` / `catalog.sync_source_observation` / `catalog.list_tracked_observations`
+    /// - `catalog.list_children` / `catalog.query` / `catalog.facets` / `catalog.explain` / `catalog.locations`
+    /// - `commands.preview` / `commands.commit` / `commands.get_receipt` / `commands.list_receipts`
+    /// - `commands.apply_terminal_receipt` / `commands.reconcile_after_restart`
+    /// - `content.open` / `content.read_at` / `content.close` / `cache.evict`
+    /// - `jobs.observe` / `jobs.enqueue_collect` / `jobs.claim_next` / `jobs.advance_checkpoint`
+    /// - `jobs.pause` / `jobs.needs_review` / `jobs.complete` / `jobs.resume` / `jobs.resume_for_source` / `jobs.cancel` / `jobs.list`
+    /// - `restore.inspect` / `restore.verify`
+    /// - Feature-gated routes: `vault.create` / `filing.dedup` / `filing.execute` / `publisher.status` / `publisher.publish` / `gc.sweep`
+    ///
+    /// Returns `{"ok": <payload>}` or `{"error": <PfsError>}`.
+    string pfs_ffi_invoke(string method_name, string request_json);
+
+    /// Typed convenience wrappers for §6.3 minimal interface.
+    VersionsAndFeatures describe();
+    string storage_list_plugins_json();
+    string storage_probe_json(string instance_id, string scope, boolean allow_write_test);
+    string catalog_attach_source_json(string grant_json, string options_json);
+    string catalog_list_children_json(string node_id, string? cursor, u32 page_size);
+    string catalog_query_json(string rule_json, string? anchor_json, string? cursor, u32 page_size);
+    string catalog_facets_json(string rule_json, string dimension, string? cursor, u32 page_size);
+    string catalog_explain_json(string? view_id, string asset_id, string? anchor_json, string? rule_json);
+    string catalog_locations_json(string asset_id);
+    string commands_preview_json(string intent_json, string? expected_revs_json, i64? ttl_ms);
+    string commands_commit_json(string plan_id, string op_id, string mode);
+    string content_open_json(string asset_id, string? rev_id, ReadPurpose purpose);
+    string content_read_at_json(string handle_id, u64 offset, u64 length, boolean allow_full_download, boolean cancelled);
+    string content_close_json(string handle_id);
+    string jobs_observe_json(string job_id);
+    string jobs_pause_json(string job_id, string? reason);
+    string jobs_resume_json(string job_id);
+    string jobs_cancel_json(string job_id);
+    string restore_inspect_json(string root_id, string target_json);
+    string restore_verify_json(string plan_id);
+};

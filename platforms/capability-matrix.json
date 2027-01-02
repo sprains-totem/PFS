@@ -1,0 +1,292 @@
+{
+  "contract_id": "pfs.platform-capability-matrix",
+  "schema_version": 1,
+  "tdd_refs": ["§11.1", "§11.2", "§11.3", "§11.4", "§11.5", "§11.6", "§13.1", "§13.2", "§14.3", "D.2.3 (M01-M03)"],
+  "verification_legend": {
+    "verified": "Tested and passed on real target OS/hardware/filesystem with recorded evidence ref. ZERO untested OS-native features may carry this status.",
+    "implemented_unverified": "Scaffold or implementation exists in repo, not yet verified on real target device/OS/filesystem.",
+    "planned": "Target capability specified by TDD v2.5; not yet implemented or tested.",
+    "experimental": "Candidate adapter gated behind Phase 0 / P4 / P5 real-device spikes.",
+    "unsupported": "Platform/filesystem does not expose this capability to unprivileged apps.",
+    "out_of_scope": "Explicitly outside current release scope."
+  },
+  "global_rules": [
+    "Hardlink directories, same-volume snapshots (APFS/Btrfs/ZFS), and same-disk clones (clonefile/reflink) NEVER count as independent failure domains.",
+    "Three separate questions per filesystem: (1) does on-disk format store reverse pointers, (2) does a public API exist, (3) can this unprivileged process query it completely?",
+    "Only unambiguous, uninterrupted enumeration within an explicitly authorized scope may be marked complete.",
+    "Link-count equality is NOT concurrency safety proof and never authorizes destructive actions.",
+    "UI shows only capabilities genuinely supported by the current node (source offline, ungranted, read-only View, or policy lock updates capabilities dynamically)."
+  ],
+  "node_capability_schema": {
+    "boolean_flags": [
+      "browse",
+      "hydrate",
+      "stream",
+      "create",
+      "rename",
+      "move_entry",
+      "add_to_collection",
+      "remove_from_collection",
+      "edit_metadata",
+      "delete_to_trash",
+      "restore",
+      "evict"
+    ],
+    "metadata_fields": ["requires_app_confirmation", "offline_behavior"],
+    "offline_behavior_values": ["index_only", "cached_read", "local_rw", "offline_queued_sync", "unavailable"]
+  },
+  "platforms": {
+    "linux": {
+      "delivery_phase": "P0/P1 (primary dev host); P5 (FUSE/portal experimental)",
+      "sdk_features": ["base", "vault", "filing", "publisher", "backup"],
+      "primary_surface": "Desktop App (Tauri v2) / CLI / Worker / Recovery CLI",
+      "os_verification_status": "implemented_unverified",
+      "verified_on_host": false,
+      "notes": "Core Rust crates target Linux first; real-hardware desktop GUI, FUSE/portal mounts, Btrfs/ZFS tools, and inotify gap tests remain unverified until explicitly run and recorded.",
+      "adapters": [
+        {
+          "name": "local_fs_reference_and_cli",
+          "status": "implemented_unverified",
+          "fs_support": "untested",
+          "fallback": "Explicit read-only directory scan if safe write/sync/fsync unavailable."
+        },
+        {
+          "name": "fuse_or_xdg_portal_mount",
+          "status": "experimental",
+          "fs_support": "untested",
+          "fallback": "App/CLI browsing without OS virtual mount; document desktop-env and offline differences."
+        }
+      ],
+      "node_capabilities_planned": {
+        "browse": {"status": "implemented_unverified", "verified": false},
+        "hydrate": {"status": "planned", "verified": false, "notes": "Managed vault objects hydrate on demand via SDK."},
+        "stream": {"status": "planned", "verified": false},
+        "create": {"status": "planned", "verified": false, "notes": "Allowed in local/managed namespaces; denied in read-only Views."},
+        "rename": {"status": "planned", "verified": false},
+        "move_entry": {"status": "planned", "verified": false},
+        "add_to_collection": {"status": "planned", "verified": false},
+        "remove_from_collection": {"status": "planned", "verified": false},
+        "edit_metadata": {"status": "planned", "verified": false},
+        "delete_to_trash": {"status": "planned", "verified": false, "notes": "Falls back to manual guidance when desktop trash spec unavailable."},
+        "restore": {"status": "planned", "verified": false},
+        "evict": {"status": "planned", "verified": false, "notes": "Rebuildable cache only; excludes pending uploads, conflicts, pinned, unique items."},
+        "requires_app_confirmation": true,
+        "offline_behavior": "local_rw"
+      }
+    },
+    "macos": {
+      "delivery_phase": "P1 (App/CLI); P4 (NSFileProviderReplicatedExtension spike)",
+      "sdk_features": ["base", "vault", "filing", "publisher", "backup"],
+      "primary_surface": "Desktop App (Tauri v2) / CLI + optional NSFileProviderReplicatedExtension",
+      "os_verification_status": "planned",
+      "verified_on_host": false,
+      "notes": "Phase 0 real-Mac gates required for SMAppService, personal code signing, App Group, Keychain XPC sharing, and FileProvider extension lifecycle. Never promised from documentation alone.",
+      "adapters": [
+        {
+          "name": "desktop_app_and_cli",
+          "status": "planned",
+          "fs_support": "untested",
+          "fallback": "App/CLI browsing without Finder extension."
+        },
+        {
+          "name": "NSFileProviderReplicatedExtension",
+          "status": "experimental",
+          "fs_support": "untested",
+          "fallback": "In-app browser & CLI; reject ambiguous Finder callbacks (Entry vs Asset) and redirect to App."
+        },
+        {
+          "name": "keychain_app_group_xpc",
+          "status": "planned",
+          "fs_support": "untested",
+          "fallback": "Keep rootContainer metadata path keyless; prompt app unlock if extension session key evicted."
+        }
+      ],
+      "node_capabilities_planned": {
+        "browse": {"status": "planned", "verified": false},
+        "hydrate": {"status": "experimental", "verified": false},
+        "stream": {"status": "experimental", "verified": false},
+        "create": {"status": "planned", "verified": false},
+        "rename": {"status": "experimental", "verified": false, "notes": "Finder rename must disambiguate Entry vs Asset; reject if ambiguous."},
+        "move_entry": {"status": "experimental", "verified": false},
+        "add_to_collection": {"status": "experimental", "verified": false, "notes": "One safe collection-add action scoped for initial Finder spike."},
+        "remove_from_collection": {"status": "planned", "verified": false},
+        "edit_metadata": {"status": "planned", "verified": false},
+        "delete_to_trash": {"status": "planned", "verified": false},
+        "restore": {"status": "planned", "verified": false},
+        "evict": {"status": "experimental", "verified": false, "notes": "Report actual st_blocks; never promise zero-extra-space APFS clones."},
+        "requires_app_confirmation": true,
+        "offline_behavior": "index_only"
+      }
+    },
+    "windows": {
+      "delivery_phase": "P1 (App/CLI); P5 (CfAPI experimental sync root)",
+      "sdk_features": ["base", "vault", "filing", "publisher", "backup"],
+      "primary_surface": "Desktop App (Tauri v2) / CLI + optional Cloud Files API (CfAPI)",
+      "os_verification_status": "planned",
+      "verified_on_host": false,
+      "notes": "Windows Libraries are OPTIONAL aggregation shortcuts only — NEVER treated as a virtual cloud filesystem or multi-member virtual tree.",
+      "adapters": [
+        {
+          "name": "desktop_app_and_cli",
+          "status": "planned",
+          "fs_support": "untested",
+          "fallback": "App/CLI browsing."
+        },
+        {
+          "name": "cfapi_sync_root",
+          "status": "experimental",
+          "fs_support": "untested",
+          "fallback": "App/CLI only until placeholder hydration, writeback, offline, rename, external move, conflict, and uninstall cleanup are verified."
+        },
+        {
+          "name": "windows_libraries_shortcut",
+          "status": "unsupported",
+          "fs_support": "unavailable",
+          "fallback": "Not used as virtual tree; explicit opt-in shortcut only."
+        }
+      ],
+      "node_capabilities_planned": {
+        "browse": {"status": "planned", "verified": false},
+        "hydrate": {"status": "experimental", "verified": false},
+        "stream": {"status": "experimental", "verified": false},
+        "create": {"status": "planned", "verified": false},
+        "rename": {"status": "experimental", "verified": false},
+        "move_entry": {"status": "experimental", "verified": false},
+        "add_to_collection": {"status": "planned", "verified": false},
+        "remove_from_collection": {"status": "planned", "verified": false},
+        "edit_metadata": {"status": "planned", "verified": false},
+        "delete_to_trash": {"status": "planned", "verified": false},
+        "restore": {"status": "planned", "verified": false},
+        "evict": {"status": "experimental", "verified": false},
+        "requires_app_confirmation": true,
+        "offline_behavior": "index_only"
+      }
+    },
+    "android": {
+      "delivery_phase": "M0/M1/M2 (parallel track; independent of desktop extensions or Worker)",
+      "sdk_features": ["base", "vault"],
+      "primary_surface": "Native Kotlin + Jetpack Compose App (reader + collector + queue client; NO vault creation, NO hardlink ops, NO authoritative publisher/GC in v1)",
+      "os_verification_status": "planned",
+      "verified_on_host": false,
+      "notes": "No second business queue in WorkManager; system scheduler only wakes Core persistent jobs queue. Must verify M01-M03 on real Android devices.",
+      "adapters": [
+        {
+          "name": "mediastore_source_adapter",
+          "status": "planned",
+          "fs_support": "permission_required",
+          "fallback": "Track partial media grants explicitly; never treat ungranted/revoked items as deleted (M01)."
+        },
+        {
+          "name": "saf_documents_provider",
+          "status": "planned",
+          "fs_support": "permission_required",
+          "fallback": "Pause jobs and request re-authorization on revoked URI grants; hide narrowed items without deleting."
+        },
+        {
+          "name": "cloud_media_provider",
+          "status": "experimental",
+          "fs_support": "untested",
+          "fallback": "Photo/video picker only — NEVER claimed as a general file-manager mount."
+        },
+        {
+          "name": "workmanager_wake_scheduler",
+          "status": "planned",
+          "fs_support": "permission_required",
+          "fallback": "Display paused/throttled queue state on OS background restrictions; resume from Core jobs table."
+        },
+        {
+          "name": "desktop_hardlink_enum_or_relink",
+          "status": "unsupported",
+          "fs_support": "unavailable",
+          "fallback": "Hidden/disabled on Android; SAF document IDs are NOT volume inodes."
+        }
+      ],
+      "node_capabilities_planned": {
+        "browse": {"status": "planned", "verified": false},
+        "hydrate": {"status": "planned", "verified": false, "notes": "Direct cloud read via SDK; prompt before full-object fallback if Range unsupported (M02)."},
+        "stream": {"status": "planned", "verified": false},
+        "create": {"status": "planned", "verified": false, "notes": "Scoped share/import queue only; no vault creation."},
+        "rename": {"status": "planned", "verified": false, "notes": "In-app queued command only; requires publisher terminal receipt (M03)."},
+        "move_entry": {"status": "planned", "verified": false, "notes": "Complex bulk reorganization stays on desktop."},
+        "add_to_collection": {"status": "planned", "verified": false},
+        "remove_from_collection": {"status": "planned", "verified": false},
+        "edit_metadata": {"status": "planned", "verified": false},
+        "delete_to_trash": {"status": "planned", "verified": false, "notes": "Release managed originals ONLY after decrypt verify + independent backup + restore drill + user confirm; otherwise manual instructions."},
+        "restore": {"status": "planned", "verified": false, "notes": "Save-as copy restore only."},
+        "evict": {"status": "planned", "verified": false, "notes": "Evict rebuildable cache only; never pending uploads or conflicts."},
+        "requires_app_confirmation": true,
+        "offline_behavior": "cached_read"
+      }
+    },
+    "ios": {
+      "delivery_phase": "out_of_scope (deferred per TDD v2.5 §11.4)",
+      "sdk_features": [],
+      "os_verification_status": "out_of_scope",
+      "verified_on_host": false,
+      "notes": "Excluded from v1. Future evaluation would use Swift/SwiftUI or shared mobile UI; Core reuse does not imply equivalent OS background or file APIs."
+    }
+  },
+  "filesystems_matrix": [
+    {
+      "filesystem_or_volume": "NTFS / Windows",
+      "reverse_lookup_mechanism": "MFT filename attributes via FindFirstFileNameW / FindNextFileNameW from an existing path; fsutil hardlink list for verification.",
+      "reverse_lookup_status": "planned",
+      "verified": false,
+      "incremental_discovery": "USN Journal (must validate volume ID, journal ID, and starting cursor).",
+      "history_candidates": ["VSS point-in-time copies", "Windows File History (only covers actually included paths)"],
+      "fallback_strategy": "On journal rollover or insufficient permissions, fall back to scoped rescan; use app-level independent history files when VSS/File History unavailable.",
+      "independent_failure_domain": false
+    },
+    {
+      "filesystem_or_volume": "APFS / macOS",
+      "reverse_lookup_mechanism": "On-disk sibling link/map exists in APFS spec, NOT assumed to be a public unprivileged enumeration API. Group by (volume, file_id) until validated.",
+      "reverse_lookup_status": "untested",
+      "verified": false,
+      "incremental_discovery": "FSEvents (hints only; rescan on dropped events).",
+      "history_candidates": ["clonefile for single-file preservation", "APFS volume snapshots", "Time Machine (verify grant, coverage, retention, callability)"],
+      "fallback_strategy": "Scoped directory walk grouped by volume + file_id; app-level history files if snapshots/Time Machine unaccessible.",
+      "independent_failure_domain": false
+    },
+    {
+      "filesystem_or_volume": "Btrfs / Linux",
+      "reverse_lookup_mechanism": "INODE_REF / INODE_EXTREF; btrfs inspect-internal inode-resolve within subvolume (typically requires elevated privilege). Index key MUST include subvolume ID.",
+      "reverse_lookup_status": "planned",
+      "verified": false,
+      "incremental_discovery": "Same-subvolume links; nested subvolumes tracked separately.",
+      "history_candidates": ["reflink copies", "read-only subvolume snapshots", "incremental btrfs send/receive"],
+      "fallback_strategy": "Never run a persistent privileged daemon solely for reverse lookup; fall back to unprivileged scoped root walk and app-level history.",
+      "independent_failure_domain": false
+    },
+    {
+      "filesystem_or_volume": "ext4 / Linux",
+      "reverse_lookup_mechanism": "Directory entries map names to inodes; link count is NOT a parent directory list. Walk authorized root once and group by (volume_scope, inode).",
+      "reverse_lookup_status": "planned",
+      "verified": false,
+      "incremental_discovery": "inotify hints only; rescan on overflow/gaps.",
+      "history_candidates": ["app-level independent history files"],
+      "fallback_strategy": "Full scoped rescan on missed events; never rescan entire disk per file.",
+      "independent_failure_domain": false
+    },
+    {
+      "filesystem_or_volume": "ZFS / NAS",
+      "reverse_lookup_mechanism": "Probe dataset, mount protocol, and exposed API. Never assume SMB/NFS/WebDAV forwards underlying file IDs, reverse lookup, or snapshots.",
+      "reverse_lookup_status": "untested",
+      "verified": false,
+      "incremental_discovery": "Storage-side or periodic scoped comparison depending on protocol probe.",
+      "history_candidates": ["storage-side dataset snapshots & incremental replication (when accessible)", "app-level history"],
+      "fallback_strategy": "Treat as index-only when file IDs are unstable; fall back to app-level history.",
+      "independent_failure_domain": false
+    },
+    {
+      "filesystem_or_volume": "Android / Removable (exFAT) / Network Shares",
+      "reverse_lookup_mechanism": "SAF document ID is NOT a volume inode. No hardlink creation or cross-grant-tree enumeration assumed. exFAT has no hardlinks -> index-only.",
+      "reverse_lookup_status": "unsupported",
+      "verified": false,
+      "incremental_discovery": "Provider change feed if available, or periodic diff.",
+      "history_candidates": ["explicit user-selected independent copy with disk-space estimate"],
+      "fallback_strategy": "Present index-only entries; never treat missing/ungranted SAF items as deleted.",
+      "independent_failure_domain": false
+    }
+  ],
+  "conformance_checklist_ref": "TDD v2.5 §14.3 (list root, enter dimension, cross-facet, paginate, rename refuse/exec, collection add/remove, read-only View delete deny, hydrate/evict, external change reconnect, cursor expiry relist, tamper error propagation)"
+}

@@ -1,0 +1,456 @@
+{
+  "vector_set_id": "pfs.crypto-vectors-v1",
+  "vault_format_version": 1,
+  "cipher_profile": "rclone-crypt-xsalsa20poly1305-v1",
+  "metadata_cipher": "xchacha20poly1305-v1",
+  "blob_id_scheme": "hmac-sha256(k_id, sha256(plaintext))-hex-lower",
+  "generated_with": {
+    "scrypt": "python hashlib.scrypt (OpenSSL RFC 7914)",
+    "hkdf": "cryptography HKDF-SHA256",
+    "xsalsa20_poly1305": "libsodium crypto_secretbox_easy (16B Poly1305 tag FIRST, identical to rclone crypt / NaCl secretbox / RustCrypto crypto_secretbox)",
+    "xchacha20_poly1305": "libsodium crypto_aead_xchacha20poly1305_ietf_encrypt (16B Poly1305 tag APPENDED)"
+  },
+  "format_constants": {
+    "rclone_magic_ascii": "RCLONE\\x00\\x00",
+    "rclone_magic_hex": "52434c4f4e450000",
+    "header_size_bytes": 32,
+    "nonce_size_bytes": 24,
+    "block_data_size_bytes": 65536,
+    "block_tag_size_bytes": 16,
+    "block_cipher_size_bytes": 65552,
+    "block_tag_position": "prepended_per_block (NaCl secretbox / rclone crypt standard: tag[16] || ciphertext[n])",
+    "ciphertext_size_formula": "32 + L + 16 * ceil(L / 65536)",
+    "empty_file_cipher_size_bytes": 32,
+    "block_offset_formula": "32 + i * 65552",
+    "nonce_increment_rule": "little-endian unsigned integer addition with carry across all 24 bytes",
+    "rclone_default_salt_hex": "a80df43a8fbd0308a7cab83e581f86b1",
+    "metadata_magic_ascii": "PFSMETA1",
+    "metadata_magic_hex": "5046534d45544131",
+    "metadata_aad_encoding": "concat(u64_be(len(p)) || p) for p in [u32_be(format_version), vault_id_utf8, object_type_utf8, object_id_utf8]",
+    "scrypt_params": {
+      "N": 16384,
+      "log_n": 14,
+      "r": 8,
+      "p": 1,
+      "dkLen": 80,
+      "fixed_untrusted_override_forbidden": true
+    },
+    "hkdf_params": {
+      "hash": "SHA-256",
+      "salt": "vault_id UTF-8 bytes",
+      "info_blob_id_key": "pfs/v1/blob-id-key",
+      "info_metadata_key": "pfs/v1/metadata-key",
+      "info_local_catalog_key": "pfs/v1/local-catalog-key"
+    }
+  },
+  "key_derivation_vectors": [
+    {
+      "name": "default_salt_vault_a",
+      "vault_id": "vault-vector-a",
+      "key_epoch": "ep1",
+      "passphrase_utf8": "pfs-golden-passphrase-v1",
+      "salt2_utf8": null,
+      "effective_salt_hex": "a80df43a8fbd0308a7cab83e581f86b1",
+      "scrypt_dk_80_hex": "e9d23bb5b8a9fcbf2546bc4a403cbf2c390549074f450d4316d033d3ac8262ef4f8ef59fa49a92cc9103879fc460c124c6e7bc559d4da696d8fae9bd01818a152421c241a8934f46d1331b36e27661cd",
+      "rclone_data_key_hex": "e9d23bb5b8a9fcbf2546bc4a403cbf2c390549074f450d4316d033d3ac8262ef",
+      "rclone_name_key_hex": "4f8ef59fa49a92cc9103879fc460c124c6e7bc559d4da696d8fae9bd01818a15",
+      "rclone_name_tweak_hex": "2421c241a8934f46d1331b36e27661cd",
+      "hkdf_blob_id_key_hex": "4f935c45bbcbaedaeec9aac42c053a7284056b61948652526354b3907d17a5f6",
+      "hkdf_meta_key_hex": "24597bce76e8eb7134ba6b5e66476bf6bef9d1f992db892ef255cc15a74d8719",
+      "hkdf_local_key_hex": "54d23d068000142832c6ad110e0ca855c4c75e7584313b81cecc09c7411f3ae2"
+    },
+    {
+      "name": "custom_salt2_vault_b",
+      "vault_id": "vault-vector-b",
+      "key_epoch": "ep1",
+      "passphrase_utf8": "pfs-golden-passphrase-v1",
+      "salt2_utf8": "custom-second-salt-v1",
+      "effective_salt_hex": "637573746f6d2d7365636f6e642d73616c742d7631",
+      "scrypt_dk_80_hex": "81f962119bb0eece982cbfd237bff1add7fdd459b85fb59c395848e52c1e4650d1911509beff6fa790d606e91102d2ec059f0d881ab1ff378a478e1d61f86327c9cd921420031ef221f60cc99004d69b",
+      "rclone_data_key_hex": "81f962119bb0eece982cbfd237bff1add7fdd459b85fb59c395848e52c1e4650",
+      "rclone_name_key_hex": "d1911509beff6fa790d606e91102d2ec059f0d881ab1ff378a478e1d61f86327",
+      "rclone_name_tweak_hex": "c9cd921420031ef221f60cc99004d69b",
+      "hkdf_blob_id_key_hex": "7036ad7f204120a3a4d3a90ee2d24136b89460059e1620d588921af18faceb87",
+      "hkdf_meta_key_hex": "dcf56986e705fe02a60975a420c25dd6cf56fa7ffbfe81c4b433a37080ea3981",
+      "hkdf_local_key_hex": "e4a26c150001622e51e862f301ada613380dce136aa7018f30ed80d76d503fb2"
+    },
+    {
+      "name": "default_salt_vault_c_isolation",
+      "vault_id": "vault-vector-c",
+      "key_epoch": "ep1",
+      "passphrase_utf8": "pfs-golden-passphrase-v1",
+      "salt2_utf8": null,
+      "effective_salt_hex": "a80df43a8fbd0308a7cab83e581f86b1",
+      "hkdf_blob_id_key_hex": "d7993f9b784169d419396a32bbddbc8140978fc3ea4fe16ae8d6ba4036ec4403",
+      "note": "Identical passphrase & salt2 as vault-vector-a, different vault_id -> MUST yield different blob_id_key, meta_key, local_key, and blob_id."
+    }
+  ],
+  "nonce_increment_vectors": [
+    {
+      "nonce0_hex": "101112131415161718191a1b1c1d1e1f2021222324252627",
+      "delta": 0,
+      "expected_hex": "101112131415161718191a1b1c1d1e1f2021222324252627"
+    },
+    {
+      "nonce0_hex": "101112131415161718191a1b1c1d1e1f2021222324252627",
+      "delta": 1,
+      "expected_hex": "111112131415161718191a1b1c1d1e1f2021222324252627"
+    },
+    {
+      "nonce0_hex": "ffff00010101010101010101010101010101010101010101",
+      "delta": 1,
+      "expected_hex": "000001010101010101010101010101010101010101010101"
+    },
+    {
+      "nonce0_hex": "ffff00010101010101010101010101010101010101010101",
+      "delta": 2,
+      "expected_hex": "010001010101010101010101010101010101010101010101"
+    }
+  ],
+  "object_body_vectors": [
+    {
+      "name": "len_0",
+      "plaintext_pattern": "bytes((i % 251) for i in range(plaintext_length))",
+      "plaintext_length": 0,
+      "plaintext_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "blob_id_vault_a": "d9db02e3d2f1969254d11d49549a076fe94ad6cf330c65212b29da80c628f67c",
+      "blob_id_vault_c_same_passphrase": "58ed24e4b8d222bd46f0099dd005247f77926a1ba0b21b4b3e9e167b72afbb6f",
+      "nonce0_hex": "101112131415161718191a1b1c1d1e1f2021222324252627",
+      "block_count": 0,
+      "expected_cipher_size": 32,
+      "block_offsets": [],
+      "ciphertext_sha256": "fe08e9c779c0b0d1159da838ffdfa90213be142650b196255fa8a9c653816e8b",
+      "plaintext_hex": "",
+      "ciphertext_hex": "52434c4f4e450000101112131415161718191a1b1c1d1e1f2021222324252627"
+    },
+    {
+      "name": "len_1",
+      "plaintext_pattern": "bytes((i % 251) for i in range(plaintext_length))",
+      "plaintext_length": 1,
+      "plaintext_sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+      "blob_id_vault_a": "b2b63e34c3d72d912e2c80cdfecbd186c524b34d3b0bd9f467b4407b1af2d4d7",
+      "blob_id_vault_c_same_passphrase": "2b019cee1d2708f3e9a861cfdd2269a62ea2805dda6ca61add3e83e2a4f71f34",
+      "nonce0_hex": "101112131415161718191a1b1c1d1e1f2021222324252627",
+      "block_count": 1,
+      "expected_cipher_size": 49,
+      "block_offsets": [
+        32
+      ],
+      "ciphertext_sha256": "b445fc63ec3807828844d298ec10b9c5a9edb0b044180ee1eea2787871ad02e4",
+      "plaintext_hex": "00",
+      "ciphertext_hex": "52434c4f4e450000101112131415161718191a1b1c1d1e1f202122232425262723607781fa63a48df4921c123df1d3d32d"
+    },
+    {
+      "name": "len_31",
+      "plaintext_pattern": "bytes((i % 251) for i in range(plaintext_length))",
+      "plaintext_length": 31,
+      "plaintext_sha256": "4f23c2ca8c5c962e50cd31e221bfb6d0adca19111dca8e0c62598ff146dd19c4",
+      "blob_id_vault_a": "dc9a8705253af273a780b6bcbc699193301b27c30bbdd3106c90933164a8ada8",
+      "blob_id_vault_c_same_passphrase": "803250ac64da71e9034818815957f486f3a7c9d234a60c705b95ba52779937ce",
+      "nonce0_hex": "101112131415161718191a1b1c1d1e1f2021222324252627",
+      "block_count": 1,
+      "expected_cipher_size": 79,
+      "block_offsets": [
+        32
+      ],
+      "ciphertext_sha256": "11709a89a93a73aeabee0dce23352761dbf37b383479cc2c6e99614ae0f70cd8",
+      "plaintext_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e",
+      "ciphertext_hex": "52434c4f4e450000101112131415161718191a1b1c1d1e1f2021222324252627db91ef5c70ea14b8db51af56a22d21b22d96d79efdeb90f66117b0b5221cfb0b6eb29757e573aca106824b5a8db2f6"
+    },
+    {
+      "name": "len_32",
+      "plaintext_pattern": "bytes((i % 251) for i in range(plaintext_length))",
+      "plaintext_length": 32,
+      "plaintext_sha256": "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd",
+      "blob_id_vault_a": "3ba5405dd8b71960bdcd9b1f850985b19f6a5154b6fdd33907b2f6de43839b16",
+      "blob_id_vault_c_same_passphrase": "3474a14fab91a37ded3d67b3b96a00e4acfdad442b51686f6f50d764e590f9f6",
+      "nonce0_hex": "101112131415161718191a1b1c1d1e1f2021222324252627",
+      "block_count": 1,
+      "expected_cipher_size": 80,
+      "block_offsets": [
+        32
+      ],
+      "ciphertext_sha256": "f9fd422957cb44d2c5ef940411bf6c74222233ba66529700008120bee26d309a",
+      "plaintext_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "ciphertext_hex": "52434c4f4e450000101112131415161718191a1b1c1d1e1f20212223242526274d17b6a066d3238f88291b55e9475e8a2d96d79efdeb90f66117b0b5221cfb0b6eb29757e573aca106824b5a8db2f68d"
+    },
+    {
+      "name": "len_65535",
+      "plaintext_pattern": "bytes((i % 251) for i in range(plaintext_length))",
+      "plaintext_length": 65535,
+      "plaintext_sha256": "dda402a2c028f0cbbdbc5c6ebae965eed9c75f71236e7022b0386d3455d5ae2f",
+      "blob_id_vault_a": "d04af8da0fcb969cfd9df024a4d144d67fd726b626a876d121e9d2654976cebd",
+      "blob_id_vault_c_same_passphrase": "885eb332725b87851c2a7fe0ba2c650c35cdc85765c805f2b27711d67097b6f3",
+      "nonce0_hex": "101112131415161718191a1b1c1d1e1f2021222324252627",
+      "block_count": 1,
+      "expected_cipher_size": 65583,
+      "block_offsets": [
+        32
+      ],
+      "ciphertext_sha256": "16683d273902f494ada38267ff9235143528d3a61c55f504e5fd153723db4c94",
+      "ciphertext_header_and_prefix_64_hex": "52434c4f4e450000101112131415161718191a1b1c1d1e1f2021222324252627fda6d3edbe0624f57c31620204440a1b2d96d79efdeb90f66117b0b5221cfb0b",
+      "ciphertext_suffix_32_hex": "5924ff5e60f33878886ec20439a17c3f50a935dbffd9cab6ec0660e2d966f76c"
+    },
+    {
+      "name": "len_65536",
+      "plaintext_pattern": "bytes((i % 251) for i in range(plaintext_length))",
+      "plaintext_length": 65536,
+      "plaintext_sha256": "4b640d85ab3ba30fd02c9fc9db4a8928f416322ad27022ea58a65aaee68a4df2",
+      "blob_id_vault_a": "5b4cb6e62ca17007e7186e231da1d86a5d2c5abae762aad752b5ee37b679fcd0",
+      "blob_id_vault_c_same_passphrase": "a527320e93c0fd41d7644e15751f8770b6d7f71d85dcff52d4a68b13e1bd00b3",
+      "nonce0_hex": "101112131415161718191a1b1c1d1e1f2021222324252627",
+      "block_count": 1,
+      "expected_cipher_size": 65584,
+      "block_offsets": [
+        32
+      ],
+      "ciphertext_sha256": "13aa630aad88789b1c8df2a7be9595ae0cc968fe191b12fa1ddef2c2efd02e98",
+      "ciphertext_header_and_prefix_64_hex": "52434c4f4e450000101112131415161718191a1b1c1d1e1f2021222324252627eb530468378caf0fb186b5af809296132d96d79efdeb90f66117b0b5221cfb0b",
+      "ciphertext_suffix_32_hex": "24ff5e60f33878886ec20439a17c3f50a935dbffd9cab6ec0660e2d966f76c33"
+    },
+    {
+      "name": "len_65537",
+      "plaintext_pattern": "bytes((i % 251) for i in range(plaintext_length))",
+      "plaintext_length": 65537,
+      "plaintext_sha256": "237356e18b503616912abb8ffaed3a72591e397d4ac294c4637917d48a3f529d",
+      "blob_id_vault_a": "6c212731dd5bb68a72fb33a562c1e054d57305dbecc7f7ee81935abba8ba798c",
+      "blob_id_vault_c_same_passphrase": "e3693f6d367b9209229ac0d04c1a6f3c7edc3993bfb1a1088c309f8465b1e99c",
+      "nonce0_hex": "101112131415161718191a1b1c1d1e1f2021222324252627",
+      "block_count": 2,
+      "expected_cipher_size": 65601,
+      "block_offsets": [
+        32,
+        65584
+      ],
+      "ciphertext_sha256": "427170d10ad29c928547bf0c480c80783755d51f76fb05976481461a64e90f5b",
+      "ciphertext_header_and_prefix_64_hex": "52434c4f4e450000101112131415161718191a1b1c1d1e1f2021222324252627eb530468378caf0fb186b5af809296132d96d79efdeb90f66117b0b5221cfb0b",
+      "ciphertext_suffix_32_hex": "35dbffd9cab6ec0660e2d966f76c333e960abafce82a96f934f0d3d20b8ba3a9"
+    },
+    {
+      "name": "len_131072",
+      "plaintext_pattern": "bytes((i % 251) for i in range(plaintext_length))",
+      "plaintext_length": 131072,
+      "plaintext_sha256": "feb1e4409d009e0ec502eaabe321f86b5197a881e9b765252ec8a75d6957596d",
+      "blob_id_vault_a": "51793becc13353e1fa56b1fbae688a54929e1e18775bd1fa10d4c2c096de7aad",
+      "blob_id_vault_c_same_passphrase": "09ed8684bae7f9e22440b6103d30c662f8c653cf5f1d59fb069997766c2a35cb",
+      "nonce0_hex": "101112131415161718191a1b1c1d1e1f2021222324252627",
+      "block_count": 2,
+      "expected_cipher_size": 131136,
+      "block_offsets": [
+        32,
+        65584
+      ],
+      "ciphertext_sha256": "bbafe8a2ce04ae5b71b458301acb298b3e8ed2946c6241cefb04e92f4064ac0d",
+      "ciphertext_header_and_prefix_64_hex": "52434c4f4e450000101112131415161718191a1b1c1d1e1f2021222324252627eb530468378caf0fb186b5af809296132d96d79efdeb90f66117b0b5221cfb0b",
+      "ciphertext_suffix_32_hex": "97e64703461c8732d1b900ac052df186128db1e392f5ae4e78ef4e08cbc642af"
+    },
+    {
+      "name": "len_140000",
+      "plaintext_pattern": "bytes((i % 251) for i in range(plaintext_length))",
+      "plaintext_length": 140000,
+      "plaintext_sha256": "717721f9f1f029e636862a903c88a00ea1cdd5c0d30942eb79533f44a7a1885e",
+      "blob_id_vault_a": "f744f417cb8858dcd6bbeb1dc37c062476c6eab9e20b4b2db5270ebe103d5ba1",
+      "blob_id_vault_c_same_passphrase": "f063641702a77196e6baae4bc6a5e64b318cad672ee6da4967f0298534e64309",
+      "nonce0_hex": "101112131415161718191a1b1c1d1e1f2021222324252627",
+      "block_count": 3,
+      "expected_cipher_size": 140080,
+      "block_offsets": [
+        32,
+        65584,
+        131136
+      ],
+      "ciphertext_sha256": "ce4b91d83f68dcae0cfce9f754e46ce83e5c49cbf7d33c62756dca656d53c869",
+      "ciphertext_header_and_prefix_64_hex": "52434c4f4e450000101112131415161718191a1b1c1d1e1f2021222324252627eb530468378caf0fb186b5af809296132d96d79efdeb90f66117b0b5221cfb0b",
+      "ciphertext_suffix_32_hex": "8fa9b5d5e22031bd423d93a1d7acc1fc5bb49955194402d74f310d0562a6c0ac"
+    }
+  ],
+  "range_read_vectors_for_len_140000": [
+    {
+      "name": "cross_block_0_to_1",
+      "offset": 65500,
+      "length": 100,
+      "covered_blocks": [
+        0,
+        1
+      ],
+      "cipher_range_start": 32,
+      "cipher_range_end_exclusive": 131136,
+      "expected_returned_length": 100,
+      "expected_plaintext_sha256": "258c5c7a5a18037704e46a0e001cbb227862c5da8140de5272e7e0be40100bda",
+      "expected_plaintext_hex": "f0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758"
+    },
+    {
+      "name": "exact_end_clip",
+      "offset": 139990,
+      "length": 500,
+      "covered_blocks": [
+        2
+      ],
+      "cipher_range_start": 131136,
+      "cipher_range_end_exclusive": 140080,
+      "expected_returned_length": 10,
+      "expected_plaintext_sha256": "ffd0c0513ad976ef8593291fc499836e236016a46014f7eced92924d696c9d0e",
+      "expected_plaintext_hex": "b7b8b9babbbcbdbebfc0"
+    },
+    {
+      "name": "zero_length",
+      "offset": 10,
+      "length": 0,
+      "covered_blocks": [],
+      "expected_returned_length": 0,
+      "expected_plaintext_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected_plaintext_hex": ""
+    },
+    {
+      "name": "past_eof",
+      "offset": 140000,
+      "length": 10,
+      "covered_blocks": [],
+      "expected_returned_length": 0,
+      "expected_plaintext_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected_plaintext_hex": ""
+    }
+  ],
+  "resume_offset_vectors_for_len_140000": {
+    "total_cipher_size": 140080,
+    "cases": [
+      {
+        "confirmed_offset": 0,
+        "action": "upload_tail",
+        "header_bytes_remaining": 32,
+        "start_block_index": 0,
+        "skip_cipher_bytes_in_start_block": 0,
+        "tail_length": 140080,
+        "tail_sha256": "ce4b91d83f68dcae0cfce9f754e46ce83e5c49cbf7d33c62756dca656d53c869"
+      },
+      {
+        "confirmed_offset": 15,
+        "action": "upload_tail",
+        "header_bytes_remaining": 17,
+        "start_block_index": 0,
+        "skip_cipher_bytes_in_start_block": 0,
+        "tail_length": 140065,
+        "tail_sha256": "477a22ab5d0df9011858f3b89ff9f24dbc14f93211218200c6bde654e46ac12d"
+      },
+      {
+        "confirmed_offset": 31,
+        "action": "upload_tail",
+        "header_bytes_remaining": 1,
+        "start_block_index": 0,
+        "skip_cipher_bytes_in_start_block": 0,
+        "tail_length": 140049,
+        "tail_sha256": "30b0e8bb97d9590a58db55019bcf62dcac7178f5bcdb8f070994db0375d83e44"
+      },
+      {
+        "confirmed_offset": 32,
+        "action": "upload_tail",
+        "header_bytes_remaining": 0,
+        "start_block_index": 0,
+        "skip_cipher_bytes_in_start_block": 0,
+        "tail_length": 140048,
+        "tail_sha256": "ac6b76ab02504707e83cf3735e14734fb35087bbb2f2cc3a48d3bb8c4632a01f"
+      },
+      {
+        "confirmed_offset": 1000,
+        "action": "upload_tail",
+        "header_bytes_remaining": 0,
+        "start_block_index": 0,
+        "skip_cipher_bytes_in_start_block": 968,
+        "tail_length": 139080,
+        "tail_sha256": "e2b13594bc186d95f83d3182b734e6c9596b3ce108c13639cfe059a276ed6f0d"
+      },
+      {
+        "confirmed_offset": 65584,
+        "action": "upload_tail",
+        "header_bytes_remaining": 0,
+        "start_block_index": 1,
+        "skip_cipher_bytes_in_start_block": 0,
+        "tail_length": 74496,
+        "tail_sha256": "dea0dfd6e0ab85bc96620059d7b2310fbbcfc543b1ef707d840d8e07c23a6f74"
+      },
+      {
+        "confirmed_offset": 70000,
+        "action": "upload_tail",
+        "header_bytes_remaining": 0,
+        "start_block_index": 1,
+        "skip_cipher_bytes_in_start_block": 4416,
+        "tail_length": 70080,
+        "tail_sha256": "0cd25135e2873e395108dddb5dcca7c3e5682f56e4f84026db729079ce478de8"
+      },
+      {
+        "confirmed_offset": 140079,
+        "action": "upload_tail",
+        "header_bytes_remaining": 0,
+        "start_block_index": 2,
+        "skip_cipher_bytes_in_start_block": 8943,
+        "tail_length": 1,
+        "tail_sha256": "ee6bb86b44339392bae631c8f61dd8f009243c635adab33c0b20923a2794bf22"
+      },
+      {
+        "confirmed_offset": 140080,
+        "action": "verify_readback"
+      },
+      {
+        "confirmed_offset": 140081,
+        "action": "error",
+        "expected_error_code": "INTEGRITY_FAILED"
+      }
+    ]
+  },
+  "metadata_envelope_vector": {
+    "key_source": "default_salt_vault_a.hkdf_meta_key_hex",
+    "format_version": 1,
+    "vault_id": "vault-vector-a",
+    "object_type": "manifest",
+    "object_id": "00000000-0000-4000-8000-000000000001",
+    "nonce_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7",
+    "aad_hex": "000000000000000400000001000000000000000e7661756c742d766563746f722d6100000000000000086d616e6966657374000000000000002430303030303030302d303030302d343030302d383030302d303030303030303030303031",
+    "plaintext_utf8": "{\"format_version\":1,\"vault_id\":\"vault-vector-a\"}",
+    "plaintext_hex": "7b22666f726d61745f76657273696f6e223a312c227661756c745f6964223a227661756c742d766563746f722d61227d",
+    "envelope_hex": "5046534d45544131a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b77e8358243a2396edd3a94f36997584c86385f0492910233b767e44f4dc97c04c30aa942eba4e055dd3175aaef542c9c928fc512f470f7def1345e8e37d110801",
+    "envelope_length": 96,
+    "must_reject_mutations": [
+      "swap object_id in AAD",
+      "swap object_type in AAD (e.g. manifest -> event)",
+      "decrypt with vault-vector-c meta_key",
+      "flip any bit in header, nonce, ciphertext, or tag",
+      "truncate below 8 + 24 + 16 = 48 bytes"
+    ]
+  },
+  "negative_object_cases": [
+    {
+      "name": "shorter_than_header",
+      "cipher_length": 31,
+      "expected_error_code": "INTEGRITY_FAILED"
+    },
+    {
+      "name": "header_plus_partial_tag_16",
+      "cipher_length": 48,
+      "expected_error_code": "INTEGRITY_FAILED"
+    },
+    {
+      "name": "header_plus_1_byte",
+      "cipher_length": 33,
+      "expected_error_code": "INTEGRITY_FAILED"
+    },
+    {
+      "name": "wrong_magic",
+      "header_prefix_ascii": "RCLONE\\x00\\x01",
+      "expected_error_code": "INTEGRITY_FAILED"
+    },
+    {
+      "name": "nonce0_mismatch_generation_mix",
+      "mutation": "nonce0[0] ^= 0x01",
+      "expected_error_code": "INTEGRITY_FAILED"
+    },
+    {
+      "name": "truncated_after_full_block_plus_10",
+      "cipher_length": 65594,
+      "expected_error_code": "INTEGRITY_FAILED"
+    },
+    {
+      "name": "negative_range_offset_or_length",
+      "expected_error_code": "INVALID_INPUT"
+    }
+  ]
+}

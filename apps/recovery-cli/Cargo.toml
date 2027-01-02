@@ -1,0 +1,20 @@
+[package]
+name = "pfs-recovery-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pfs-recovery-cli"
+path = "src/main.rs"
+
+[dependencies]
+# Minimal standalone recovery build: ONLY vault + backup features (ZERO filing, publisher, or GUI deps!).
+pfs-sdk = { path = "../../sdk/pfs-sdk", default-features = false, features = ["vault", "backup"] }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+rusqlite.workspace = true

@@ -1,0 +1,18 @@
+[package]
+name = "pfs-vault"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pfs-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+hkdf.workspace = true
+scrypt.workspace = true
+crypto_secretbox.workspace = true
+chacha20poly1305.workspace = true
+hex.workspace = true
+rand.workspace = true

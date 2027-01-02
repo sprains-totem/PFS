@@ -1,0 +1,18 @@
+[package]
+name = "pfs-sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pfs-model.workspace = true
+pfs-catalog.workspace = true
+pfs-commands.workspace = true
+pfs-storage-contract.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+pfs-storage-conformance.workspace = true
+tempfile.workspace = true

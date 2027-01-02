@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">个人数据空间</string>
+    <string name="scope_notice">移动端 v1：只读浏览 / 采集 / 排队客户端（不包含建仓、硬链接整理、发布裁决与远端 GC）</string>
+</resources>

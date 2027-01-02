@@ -1,0 +1,71 @@
+[workspace]
+resolver = "2"
+members = [
+    "core/model",
+    "core/catalog",
+    "core/vault",
+    "core/query",
+    "core/facets",
+    "core/commands",
+    "core/sync",
+    "core/transfer",
+    "storage/contract",
+    "storage/registry",
+    "storage/conformance",
+    "plugins/local",
+    "plugins/s3",
+    "plugins/webdav",
+    "sdk/pfs-sdk",
+    "apps/desktop",
+    "apps/worker",
+    "apps/recovery-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+pfs-model = { path = "core/model" }
+pfs-catalog = { path = "core/catalog" }
+pfs-vault = { path = "core/vault" }
+pfs-query = { path = "core/query" }
+pfs-facets = { path = "core/facets" }
+pfs-commands = { path = "core/commands" }
+pfs-sync = { path = "core/sync" }
+pfs-transfer = { path = "core/transfer" }
+pfs-storage-contract = { path = "storage/contract" }
+pfs-storage-registry = { path = "storage/registry" }
+pfs-storage-conformance = { path = "storage/conformance" }
+pfs-plugin-local = { path = "plugins/local" }
+pfs-plugin-s3 = { path = "plugins/s3" }
+pfs-plugin-webdav = { path = "plugins/webdav" }
+pfs-sdk = { path = "sdk/pfs-sdk" }
+
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0"
+uuid = { version = "1.10", features = ["v4", "serde"] }
+rusqlite = { version = "0.32", features = ["bundled", "functions"] }
+sha2 = "0.10"
+hmac = "0.12"
+hkdf = "0.12"
+scrypt = { version = "0.11", default-features = false, features = ["std"] }
+crypto_secretbox = { version = "0.1", features = ["salsa20"] }
+chacha20poly1305 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+rand = "0.8"
+unicode-normalization = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+tempfile = "3.13"
+ureq = { version = "2.10", default-features = false, features = ["tls", "charset"] }
+quick-xml = "0.36"
+url = "2.5"
+fs2 = "0.4"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

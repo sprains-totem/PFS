@@ -1,0 +1,486 @@
+{
+  "contract_id": "pfs.storage-plugin-api",
+  "schema_version": 1,
+  "plugin_api_version": 1,
+  "compatibility_matrix_ref": "contracts/compatibility-matrix.json",
+  "source_of_truth": "storage/contract/src/lib.rs",
+  "tdd_refs": ["§7.3", "§7.4", "§9.3", "§10.1", "§15.1", "D.2.3 (S01-S05, W01)"],
+  "separation_of_concerns": {
+    "plugin": {
+      "table": "storage_plugins",
+      "scope": "device_local",
+      "description": "Static compile-time implementation compiled into the host binary (no dynamic remote code loading per §15.1). Resolved by (plugin_id, plugin_api)."
+    },
+    "instance": {
+      "table": "storage_instances",
+      "scope": "vault_config",
+      "identity_key": "instance_id",
+      "description": "Concrete target root (e.g., S3 bucket A + prefix, bucket B, WebDAV collection root). Always addressed by instance_id — never by vendor brand or plugin_id. Unique on (space_id, plugin_id, root_identity)."
+    },
+    "role": {
+      "table": "storage_roles",
+      "scope": "vault_config",
+      "allowed_roles": ["primary", "replica", "backup"],
+      "constraints": [
+        "At most one active primary storage instance per (space_id, vault_id) (enforced by uq_primary_storage).",
+        "Independent backup instances MUST have disjoint root_identity and independent failure_domain.",
+        "Common-deletion risk (same account, aliases, nested prefixes) MUST be annotated and excluded from independent backup counts."
+      ]
+    },
+    "device_binding": {
+      "table": "storage_bindings",
+      "scope": "device_local",
+      "primary_key": ["device_id", "instance_id"],
+      "credential_rules": [
+        "config_ref and credential_ref point only to device-protected storage (Keychain / Keystore / DPAPI); secrets are never stored in vault metadata or logs.",
+        "Rotating credentials or changing target config increments config_rev and invalidates prior capability reports.",
+        "Changing bucket, root directory, or account scope REQUIRES creating a new instance_id and running §15.1 migration — never retargeting existing delete intents."
+      ]
+    },
+    "core_vs_plugin_boundary": {
+      "core_owns": [
+        "content identity (blob_id)",
+        "encryption and decryption (rclone crypt object bodies, XChaCha20-Poly1305 metadata envelopes)",
+        "command arbitration and receipts",
+        "reference counting and retention policies",
+        "verification_level evaluation (§7.3)",
+        "retry scheduling and transfer resume coordination",
+        "GC eligibility and deletion authorization"
+      ],
+      "plugin_owns": [
+        "connection establishment and authentication",
+        "object addressing inside authorized root",
+        "protocol transport, pagination, Range, and multipart plumbing",
+        "server status and ETag/version extraction",
+        "structured error mapping and log redaction"
+      ],
+      "plugin_forbidden": [
+        "receiving vault decryption keys or plaintext digests",
+        "receiving business filenames, asset IDs, or asset relationships",
+        "writing directly to the SQLite catalog",
+        "retrying onto a different target instance on unknown side effects",
+        "interpreting truncated listings, permission errors, throttling, or aborts as empty directories or deleted objects"
+      ]
+    }
+  },
+  "official_plugins": [
+    {
+      "plugin_id": "local",
+      "plugin_version": "0.1.0",
+      "plugin_api": 1,
+      "config_schema": 1,
+      "display_name": "Local Filesystem Reference",
+      "bundled": true,
+      "supported_platforms": ["linux", "macos", "windows"],
+      "required_params": ["root_path"],
+      "optional_params": [],
+      "credential_secret_used": false,
+      "declared_capabilities": {
+        "read": true,
+        "write_new": true,
+        "conditional_create": true,
+        "range_read": true,
+        "multipart_upload": true,
+        "list_parts": true,
+        "exact_version_delete": true,
+        "delete_termination_proof": true,
+        "server_checksum": true,
+        "quota": false
+      },
+      "notes": "Atomic create_new publish with fsync. Same-disk replicas do NOT count as independent backups."
+    },
+    {
+      "plugin_id": "s3",
+      "plugin_version": "0.1.0",
+      "plugin_api": 1,
+      "config_schema": 1,
+      "display_name": "S3-Compatible Object Storage",
+      "bundled": true,
+      "supported_platforms": ["linux", "macos", "windows", "android"],
+      "required_params": ["endpoint", "bucket", "access_key"],
+      "optional_params": ["region", "prefix", "path_style", "session_token"],
+      "credential_secret_used": true,
+      "credential_secret_fallback_param": "secret_key",
+      "declared_capabilities": {
+        "read": true,
+        "write_new": true,
+        "conditional_create": true,
+        "range_read": true,
+        "multipart_upload": true,
+        "list_parts": true,
+        "exact_version_delete": true,
+        "delete_termination_proof": false,
+        "server_checksum": false,
+        "quota": false
+      },
+      "notes": "Pure-Rust AWS SigV4. ETag is NOT treated as a full-object cryptographic digest. Delete markers are NOT physical deletions. Conformance must pass independently of WebDAV."
+    },
+    {
+      "plugin_id": "webdav",
+      "plugin_version": "0.1.0",
+      "plugin_api": 1,
+      "config_schema": 1,
+      "display_name": "WebDAV HTTPS Storage",
+      "bundled": true,
+      "supported_platforms": ["linux", "macos", "windows", "android"],
+      "required_params": ["base_url"],
+      "optional_params": ["username", "bearer_token"],
+      "credential_secret_used": true,
+      "credential_secret_fallback_param": "password",
+      "declared_capabilities": {
+        "read": true,
+        "write_new": true,
+        "conditional_create": true,
+        "range_read": true,
+        "multipart_upload": false,
+        "list_parts": false,
+        "exact_version_delete": true,
+        "delete_termination_proof": false,
+        "server_checksum": false,
+        "quota": false
+      },
+      "notes": "HTTPS collection root with PROPFIND Depth: 1. No atomic directory MOVE or generic multipart upload assumed. Weak ETags never authorize GC deletes. Conformance must pass independently of S3."
+    }
+  ],
+  "enums": {
+    "CapabilityStatus": ["available", "unsupported", "unauthorized", "unverified", "expired"],
+    "CreatePolicy": ["create_new_only", "if_match"],
+    "EvidenceKind": ["refused", "execution_failed", "terminated"],
+    "StorageRole": ["primary", "replica", "backup"],
+    "VerificationLevel": [
+      "unverified",
+      "stat",
+      "source_transfer_digest",
+      "destination_cipher_readback",
+      "decrypt_plaintext"
+    ],
+    "DeleteOutcomeTag": ["completed", "refused", "unknown"],
+    "DeleteStatusEvidenceTag": [
+      "completed",
+      "cancelled_terminal",
+      "execution_failed_no_effect",
+      "still_in_flight_or_unknown"
+    ]
+  },
+  "types": {
+    "PluginDescriptor": {
+      "fields": {
+        "plugin_id": "string",
+        "plugin_version": "string (semver)",
+        "plugin_api": "u32",
+        "config_schema": "u32",
+        "display_name": "string",
+        "supported_platforms": "string[]",
+        "declared": "DeclaredCapabilities"
+      }
+    },
+    "DeclaredCapabilities": {
+      "description": "Static capability flags declared by plugin manifest (upper bound before per-instance probing).",
+      "fields": {
+        "read": "bool",
+        "write_new": "bool",
+        "conditional_create": "bool",
+        "range_read": "bool",
+        "multipart_upload": "bool",
+        "list_parts": "bool",
+        "exact_version_delete": "bool",
+        "delete_termination_proof": "bool",
+        "server_checksum": "bool",
+        "quota": "bool"
+      }
+    },
+    "CapabilityReport": {
+      "description": "Observed per-(device_id, instance_id, config_rev, plugin_version) probe report stored in storage_capabilities.",
+      "fields": {
+        "device_id": "string",
+        "instance_id": "string",
+        "plugin_id": "string",
+        "plugin_version": "string",
+        "config_rev": "i64 (>= 0)",
+        "observed_at_ms": "i64 (unix epoch ms)",
+        "expires_at_ms": "i64 (MUST satisfy expires_at_ms > observed_at_ms)",
+        "range_read": "CapabilityStatus",
+        "conditional_create": "CapabilityStatus",
+        "multipart_upload": "CapabilityStatus",
+        "list_parts": "CapabilityStatus",
+        "readback_verify": "CapabilityStatus",
+        "exact_version_delete": "CapabilityStatus",
+        "delete_termination_proof": "CapabilityStatus",
+        "quota": "CapabilityStatus",
+        "safe_for_publish": "bool",
+        "safe_for_gc": "bool",
+        "warnings": "string[]",
+        "test_artifacts": "string[] (residual probe object locators requiring manual cleanup if delete failed)"
+      }
+    },
+    "DeviceBinding": {
+      "fields": {
+        "device_id": "string",
+        "instance_id": "string",
+        "plugin_id": "string",
+        "root_identity": "string",
+        "config_rev": "i64",
+        "read_only": "bool",
+        "allow_delete": "bool",
+        "params": "map<string, string>",
+        "credential_secret": "string | null (injected from device secure storage; NEVER logged)"
+      }
+    },
+    "StorageTarget": {
+      "fields": {
+        "instance_id": "string",
+        "scope": "string (vault/prefix namespace)",
+        "locator": "string (relative opaque path; must reject leading '/', '\\\\', or '..' traversal)",
+        "expected_version": "string | null"
+      }
+    },
+    "ObjectInfo": {
+      "fields": {
+        "locator": "string",
+        "size_bytes": "u64",
+        "version_id": "string | null",
+        "etag": "string | null",
+        "is_weak_etag": "bool (true when etag trimmed-start begins with 'W/' or 'w/')",
+        "server_sha256": "string | null",
+        "last_modified_ms": "i64 | null"
+      }
+    },
+    "ListPage": {
+      "fields": {
+        "items": "ObjectInfo[]",
+        "next_cursor": "string | null (opaque; valid ONLY within same instance and query)",
+        "truncated": "bool (true means listing incomplete — MUST NOT be interpreted as EOF/empty)"
+      }
+    },
+    "WriteEvidence": {
+      "fields": {
+        "locator": "string",
+        "size_bytes": "u64",
+        "version_id": "string | null",
+        "etag": "string | null",
+        "is_weak_etag": "bool",
+        "cipher_sha256": "string | null",
+        "conditional_enforced": "bool"
+      }
+    },
+    "UploadSessionRef": {
+      "fields": {
+        "session_id": "string",
+        "locator": "string",
+        "instance_id": "string"
+      }
+    },
+    "ConfirmedPart": {
+      "fields": {
+        "part_number": "u32",
+        "size_bytes": "u64",
+        "etag": "string"
+      }
+    },
+    "UploadProgress": {
+      "fields": {
+        "session": "UploadSessionRef",
+        "confirmed_parts": "ConfirmedPart[]",
+        "contiguous_bytes": "u64 (contiguous prefix from part 1 ONLY; non-contiguous parts MUST NOT be summed)"
+      }
+    },
+    "ProviderEvidence": {
+      "fields": {
+        "info": "ObjectInfo",
+        "raw_request_id": "string | null (redacted provider trace ID)"
+      }
+    },
+    "DeletePrecondition": {
+      "fields": {
+        "expected_version": "string",
+        "expected_etag": "string | null",
+        "allow_weak_etag": "bool (MUST be false for conditional GC deletes per §7.4.3)"
+      }
+    },
+    "DeleteOutcome": {
+      "tagged_by": "outcome",
+      "variants": {
+        "completed": {
+          "delete_request_id": "string",
+          "target_version": "string"
+        },
+        "refused": {
+          "delete_request_id": "string",
+          "evidence_kind": "EvidenceKind (MUST be refused or execution_failed)",
+          "proof_json": "string (non-empty structured proof that request did NOT take effect and will NOT execute late)"
+        },
+        "unknown": {
+          "delete_request_id": "string | null",
+          "reason": "string (generic error, timeout, 5xx, dropped connection, or unproven cancel)"
+        }
+      }
+    },
+    "DeleteStatusEvidence": {
+      "tagged_by": "status",
+      "variants": {
+        "completed": {
+          "delete_request_id": "string",
+          "observed_at_ms": "i64"
+        },
+        "cancelled_terminal": {
+          "delete_request_id": "string",
+          "proof_json": "string (non-empty verifiable termination proof)",
+          "observed_at_ms": "i64"
+        },
+        "execution_failed_no_effect": {
+          "delete_request_id": "string",
+          "evidence_kind": "EvidenceKind (execution_failed or refused)",
+          "proof_json": "string (non-empty proof request had zero effect and cannot run late)",
+          "observed_at_ms": "i64"
+        },
+        "still_in_flight_or_unknown": {
+          "delete_request_id": "string",
+          "reason": "string"
+        }
+      }
+    },
+    "QuotaInfo": {
+      "fields": {
+        "total_bytes": "u64 | null (null means unknown — NEVER render as 0 or unlimited)",
+        "used_bytes": "u64 | null",
+        "available_bytes": "u64 | null"
+      }
+    },
+    "RangeReadResult": {
+      "fields": {
+        "bytes": "u8[]",
+        "is_partial_slice": "bool (true ONLY if server returned genuine HTTP 206 + matching Content-Range)",
+        "total_size": "u64 | null"
+      }
+    }
+  },
+  "trait_methods": [
+    {"name": "descriptor", "tier": "required_base", "args": [], "returns": "PluginDescriptor", "notes": "Returns static plugin metadata and declared capabilities."},
+    {"name": "instance_id", "tier": "required_base", "args": [], "returns": "string", "notes": "Stable target instance ID."},
+    {"name": "root_identity", "tier": "required_base", "args": [], "returns": "string", "notes": "Verifiable root scope identifier (no secrets or signed URLs)."},
+    {"name": "capabilities", "tier": "required_base", "args": [], "returns": "DeclaredCapabilities", "notes": "Declared static capabilities before instance probing."},
+    {"name": "probe", "tier": "required_base", "args": ["scope: string", "allow_write_test: bool"], "returns": "CapabilityReport", "notes": "Read-only probe when allow_write_test=false; isolated prefix write/readback/range/cleanup test only with explicit consent."},
+    {"name": "stat", "tier": "required_base", "args": ["target: StorageTarget"], "returns": "ObjectInfo | null", "notes": "Returns null only on confirmed object-not-found; auth/throttle/network errors MUST propagate."},
+    {"name": "list_page", "tier": "required_base", "args": ["prefix: string", "cursor: string | null", "limit: usize"], "returns": "ListPage", "notes": "Cursor scoped to instance + prefix; errors/truncated never mean empty."},
+    {"name": "read", "tier": "required_base", "args": ["target: StorageTarget"], "returns": "u8[]", "notes": "Full object read."},
+    {"name": "read_range", "tier": "optional_range", "args": ["target: StorageTarget", "offset: u64", "length: u64"], "returns": "RangeReadResult", "notes": "Must verify HTTP 206 + Content-Range; HTTP 200 full body sets is_partial_slice=false."},
+    {"name": "upload", "tier": "required_managed_write", "args": ["target: StorageTarget", "bytes: u8[]", "policy: CreatePolicy"], "returns": "WriteEvidence", "notes": "CreateNewOnly fails with REV_CONFLICT if target already exists; respects read_only."},
+    {"name": "start_upload", "tier": "optional_multipart", "args": ["target: StorageTarget"], "returns": "UploadSessionRef", "notes": "Returns FEATURE_DISABLED when multipart unsupported (e.g. WebDAV)."},
+    {"name": "resume_upload", "tier": "optional_multipart", "args": ["session: UploadSessionRef"], "returns": "UploadProgress", "notes": "Lists confirmed parts; contiguous_bytes counts contiguous prefix only."},
+    {"name": "write_part", "tier": "optional_multipart", "args": ["session: UploadSessionRef", "part_number: u32", "bytes: u8[]"], "returns": "ConfirmedPart", "notes": "Uploads a single immutable part."},
+    {"name": "finish_upload", "tier": "optional_multipart", "args": ["session: UploadSessionRef", "parts: ConfirmedPart[]"], "returns": "WriteEvidence", "notes": "Finalizes multipart object; still a single remote object in vault layout."},
+    {"name": "verify", "tier": "required_managed_write", "args": ["target: StorageTarget"], "returns": "ProviderEvidence", "notes": "Returns raw provider evidence only; Core independently assigns VerificationLevel."},
+    {"name": "delete_exact", "tier": "optional_gc_delete", "args": ["target: StorageTarget", "precondition: DeletePrecondition", "request_id: string"], "returns": "DeleteOutcome", "notes": "Rejects weak ETags when allow_weak_etag=false; timeouts/5xx/ambiguous responses MUST return DeleteOutcome::Unknown."},
+    {"name": "delete_status", "tier": "optional_gc_delete", "args": ["request_id: string"], "returns": "DeleteStatusEvidence", "notes": "Queries status of an immutable delete_request_id."},
+    {"name": "cancel_delete", "tier": "optional_gc_delete", "args": ["request_id: string"], "returns": "DeleteStatusEvidence", "notes": "Returns cancelled_terminal ONLY with verifiable proof that delete did not run and cannot run late."},
+    {"name": "quota", "tier": "optional_quota", "args": [], "returns": "QuotaInfo", "notes": "Unknown fields are null, never 0 or infinity."},
+    {"name": "close", "tier": "required_base", "args": [], "returns": "()", "notes": "Releases handles/connections cleanly without deleting remote objects."}
+  ],
+  "registry_operations": [
+    "resolve(plugin_id, plugin_api) -> PluginDescriptor",
+    "connect(device_binding) -> StorageProvider",
+    "list_plugins() -> PluginDescriptor[]",
+    "persist_plugin(db, device_id, descriptor, enabled)",
+    "register_instance_and_role(db, space_id, vault_id, instance_id, plugin_id, root_identity, display_name, failure_domain, role) -> warnings[]",
+    "upsert_device_binding(db, device_id, instance_id, config_ref, credential_ref, state) -> new_config_rev",
+    "save_capability_report(db, report)",
+    "load_valid_capability_report(db, device_id, instance_id, config_rev, plugin_version) -> CapabilityReport | null"
+  ],
+  "error_codes": {
+    "envelope": {
+      "code": "ErrorCode (SCREAMING_SNAKE_CASE)",
+      "message": "string (redacted)",
+      "retryable": "bool",
+      "next_step": "string",
+      "op_id": "string | null"
+    },
+    "codes": [
+      {"code": "PERMISSION_REQUIRED", "tdd_category": "auth_invalid_or_denied", "retryable": false, "action": "Pause instance tasks, preserve checkpoints, prompt user to re-authorize."},
+      {"code": "NOT_FOUND", "tdd_category": "object_or_plugin_not_found", "retryable": false, "action": "For stat return null; for missing plugin pause only that plugin's instances."},
+      {"code": "REV_CONFLICT", "tdd_category": "precondition_mismatch", "retryable": false, "action": "Abort conditional create/delete; do not overwrite existing immutable object."},
+      {"code": "FEATURE_DISABLED", "tdd_category": "capability_unsupported", "retryable": false, "action": "Apply documented fallback or disable action (e.g., disable GC or multipart)."},
+      {"code": "RETRY_LATER", "tdd_category": "rate_limited_or_transient_unavailable", "retryable": true, "action": "Exponential backoff with rate limiting; never interpret as empty or deleted."},
+      {"code": "SOURCE_OFFLINE", "tdd_category": "endpoint_or_volume_offline", "retryable": true, "action": "Keep cached data readable where valid; pause writes and remote reads."},
+      {"code": "QUOTA", "tdd_category": "quota_exhausted", "retryable": false, "action": "Halt uploads to instance; retain staging/source until space freed."},
+      {"code": "INTEGRITY_FAILED", "tdd_category": "digest_or_auth_tag_or_range_mismatch", "retryable": false, "action": "Stop writes for object; quarantine generation and inspect backups."},
+      {"code": "STORAGE_ERROR", "tdd_category": "protocol_or_io_error", "retryable": false, "action": "Reconcile remote state if write/delete side effects may have occurred; never switch target instance."},
+      {"code": "INVALID_INPUT", "tdd_category": "bad_locator_or_root_overlap_or_params", "retryable": false, "action": "Reject request locally before touching remote backend."},
+      {"code": "UNSUPPORTED_COMMAND_SCHEMA", "tdd_category": "plugin_api_mismatch", "retryable": false, "action": "Refuse incompatible plugin/host pairing without dropping fields."},
+      {"code": "INTERNAL_ERROR", "tdd_category": "unexpected_internal_failure", "retryable": false, "action": "Log redacted diagnostic; do not emit destructive retries."}
+    ],
+    "unknown_side_effect_rule": "Timeouts, dropped connections, 5xx errors, and unproven cancellations during delete MUST return DeleteOutcome::Unknown / DeleteStatusEvidence::StillInFlightOrUnknown and map in Core to needs_review — NEVER to terminal failure or retry-on-another-instance.",
+    "redaction_rules": [
+      "Strip/redact Authorization headers, Bearer tokens, passwords, access/secret keys, session tokens, x-amz-signature, and full signed URLs.",
+      "Do not emit business filenames, local paths, OCR text, GPS coordinates, or raw queries in default error logs (§15)."
+    ]
+  },
+  "capability_flags_and_degradation": {
+    "effective_capability_rule": "effective = declared ∩ instance_probed ∩ local_binding_grant ∩ host_features ∩ vault_policy",
+    "matrix": {
+      "range_read": {"if_unavailable": "Require explicit user network/storage policy consent before full-object download + verify; never silently burn metered mobile data (M02)."},
+      "conditional_create": {"if_unavailable": "Write only new immutable objects and commits (latest is a hint only). If safe create_new, discovery, and readback are unproven, safe_for_publish MUST be false."},
+      "readback_verify": {"if_unavailable": "Disable publish (safe_for_publish=false). Never trust transfer digest or size alone as destination recovery proof."},
+      "multipart_upload": {"if_unavailable": "Re-upload frozen ciphertext stream to a NEW locator; never overwrite an uncertain target object."},
+      "list_parts": {"if_unavailable": "Disable part-based resume; fall back to full frozen-ciphertext re-upload to a new locator."},
+      "exact_version_delete": {"if_unavailable": "Set safe_for_gc=false; disable automatic GC delete dispatch."},
+      "delete_termination_proof": {"if_unavailable": "Even when exact_version_delete works, unproven cancellations or unknown delete outcomes MUST quarantine the generation (cannot reuse/rebind); auto-GC cancellation cannot mark cancelled_terminal without verifiable proof."},
+      "server_checksum": {"if_unavailable": "Core performs destination_cipher_readback and/or decrypt_plaintext verification directly."},
+      "quota": {"if_unavailable": "Report null fields; UI displays 'unknown', never 0 or unlimited."}
+    }
+  },
+  "delete_evidence_proofs": {
+    "weak_etag_policy": "ETags starting with 'W/' or 'w/' (ignoring leading whitespace) MUST NEVER authorize conditional GC deletes. Only strong ETag + exact target_version (when versioned) are accepted.",
+    "gc_provider_targets_mapping": {
+      "DeleteOutcome::Completed": {"dispatch_state": "completed", "evidence_kind": null},
+      "DeleteOutcome::Refused": {"dispatch_state": "failed", "evidence_kind": "refused", "requires": ["non-empty termination_proof_json", "reverified_digest", "reverified_at_ms before intent cancel"]},
+      "DeleteOutcome::Unknown": {"dispatch_state": "unknown", "evidence_kind": null, "effect": "Quarantines generation; forbids reuse/rebinding; readable copy may only restore or clone to a new locator/version."},
+      "DeleteStatusEvidence::Completed": {"dispatch_state": "completed"},
+      "DeleteStatusEvidence::ExecutionFailedNoEffect": {"dispatch_state": "failed", "evidence_kind": "execution_failed", "requires": ["non-empty termination_proof_json", "reverified_digest", "reverified_at_ms before intent cancel"]},
+      "DeleteStatusEvidence::CancelledTerminal": {"dispatch_state": "cancelled_terminal", "evidence_kind": "terminated", "requires": ["non-empty termination_proof_json", "reverified_digest", "reverified_at_ms"]},
+      "DeleteStatusEvidence::StillInFlightOrUnknown": {"dispatch_state": "may_be_in_flight", "effect": "Blocks GC intent cancellation (enforced by gc_cancel_requires_terminated_targets trigger)."}
+    },
+    "insufficient_as_termination_proof": [
+      "HTTP 202 / cancel request accepted",
+      "Object still readable via GET/HEAD/stat",
+      "Unchanged ETag or Last-Modified header",
+      "Client-side timeout or cancelled wait handle"
+    ],
+    "safe_for_gc_contract_rule": "Contract requires exact_version_delete == available AND binding.allow_delete == true (and Core additionally gates cancel/GC lifecycle on delete_termination_proof and immutable gc_provider_targets evidence). Note: plugin probe implementations must enforce binding.allow_delete consistently before setting safe_for_gc=true."
+  },
+  "probe_lifecycle": {
+    "onboarding_steps": [
+      "1. select_plugin: resolve official bundled plugin by (plugin_id, plugin_api=1).",
+      "2. configure_binding: set instance target params, root_identity, read_only, allow_delete, and device-protected credential_ref.",
+      "3. read_only_probe: call probe(scope, allow_write_test=false). Tests connectivity, auth, stat/list_page, optional quota. NEVER infers write or delete capability.",
+      "4. check_existing_vault: verify vault_id and trusted commit if objects exist; NEVER treat an empty/truncated/error listing as a brand-new vault.",
+      "5. consented_write_probe: only with explicit user consent, call probe(scope, allow_write_test=true) against an isolated probe prefix to verify conditional_create, readback_verify, range_read (HTTP 206 + Content-Range), multipart/list_parts (if declared), and exact_version_delete / cleanup.",
+      "6. cleanup_and_residue: delete probe artifacts if permitted; list any remaining locators in CapabilityReport.test_artifacts.",
+      "7. persist_and_present: store report keyed by (device_id, instance_id, config_rev, plugin_version) with observed_at_ms and expires_at_ms (default TTL: 3600000 ms / 1 hour). Show enabled actions and degradation warnings.",
+      "8. assign_role: register instance role (primary/replica/backup) after roots_overlap and failure_domain independence checks."
+    ],
+    "invalidation_triggers": [
+      "expires_at_ms <= now_ms",
+      "credential rotation or binding edit (config_rev incremented)",
+      "plugin_version change or plugin disabled/re-enabled",
+      "root_identity change (requires new instance_id per §15.1)",
+      "reconnect discrepancy or unexpected protocol anomaly (e.g., Range suddenly returning HTTP 200)",
+      "pre-flight check before dangerous operations (publish / GC delete)"
+    ],
+    "safe_for_publish_rule": "conditional_create == available AND readback_verify == available AND binding.read_only == false"
+  },
+  "transfer_resume_reference": {
+    "crypto_vectors_ref": "fixtures/vectors/crypto-vectors-v1.json",
+    "rules": [
+      "Freeze immutable input and verify digest/identity before resuming with original nonce0.",
+      "If confirmed offset O < 32: resume remaining header bytes (32 - O), then block 0 onward.",
+      "If 32 <= O < total_cipher_size: block_index i = (O - 32) div 65552, skip (O - 32) mod 65552 ciphertext bytes in block i.",
+      "If O == total_cipher_size: transition directly to destination_cipher_readback / verify.",
+      "If O > total_cipher_size: fail with INTEGRITY_FAILED.",
+      "Source changed during resume: abort old session, allocate new generation_id and new random nonce0."
+    ]
+  },
+  "conformance_gates": {
+    "required_suites": ["S01", "S02", "S03", "S04", "S05", "R01", "R01b", "R01c", "W01"],
+    "independent_certification": "Each plugin (local, s3, webdav) and each target backend instance MUST pass conformance independently; passing S3 does not certify WebDAV."
+  }
+}

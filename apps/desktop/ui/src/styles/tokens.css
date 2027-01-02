@@ -1,0 +1,162 @@
+/* Design Tokens — Personal Data Space Desktop UI (TDD v2.5)
+ * Calm, utilitarian desktop workspace palette inspired by modern native tools.
+ * Zero purple-on-dark clichés, zero glowing colored borders; refined layered neutrals
+ * paired with a restrained deep-cerulean accent and crisp semantic status tokens.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Typography — crisp Chinese + Latin pairing */
+  --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI",
+    "Noto Sans CJK SC", "Source Han Sans SC", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", Menlo, Monaco, Consolas,
+    "Liberation Mono", monospace;
+
+  /* Type scale */
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 15px;
+  --text-lg: 17px;
+  --text-xl: 20px;
+
+  /* Spacing */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Radii */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+
+  /* Layout dimensions */
+  --sidebar-w: 244px;
+  --inspector-w: 376px;
+  --topbar-h: 56px;
+
+  /* Light palette — warm slate canvas, crisp paper surfaces */
+  --bg-canvas: hsl(220, 18%, 96.5%);
+  --bg-sidebar: hsl(220, 20%, 94.5%);
+  --bg-surface: hsl(0, 0%, 100%);
+  --bg-surface-subtle: hsl(220, 16%, 97.8%);
+  --bg-surface-elevated: hsl(0, 0%, 100%);
+  --bg-hover: hsl(220, 18%, 92.5%);
+  --bg-active: hsl(212, 72%, 94%);
+  --bg-inset: hsl(220, 16%, 94.5%);
+  --bg-backdrop: hsla(220, 25%, 12%, 0.34);
+
+  --border-subtle: hsl(220, 14%, 89%);
+  --border-default: hsl(220, 13%, 83%);
+  --border-strong: hsl(220, 12%, 72%);
+
+  --text-primary: hsl(222, 22%, 14%);
+  --text-secondary: hsl(220, 11%, 38%);
+  --text-tertiary: hsl(220, 9%, 52%);
+  --text-on-accent: hsl(0, 0%, 100%);
+
+  /* Accent — calm deep steel-blue */
+  --accent: hsl(212, 74%, 42%);
+  --accent-hover: hsl(212, 76%, 36%);
+  --accent-soft: hsl(212, 74%, 94%);
+  --accent-border: hsl(212, 58%, 78%);
+  --accent-text: hsl(212, 78%, 34%);
+
+  /* Semantic status palette (restrained, high legibility) */
+  --status-ok-bg: hsl(154, 48%, 93%);
+  --status-ok-text: hsl(156, 62%, 24%);
+  --status-ok-border: hsl(154, 34%, 78%);
+
+  --status-info-bg: hsl(208, 62%, 94%);
+  --status-info-text: hsl(210, 68%, 29%);
+  --status-info-border: hsl(208, 46%, 80%);
+
+  --status-warn-bg: hsl(38, 86%, 93%);
+  --status-warn-text: hsl(30, 82%, 27%);
+  --status-warn-border: hsl(38, 64%, 76%);
+
+  --status-danger-bg: hsl(6, 72%, 94%);
+  --status-danger-text: hsl(6, 66%, 33%);
+  --status-danger-border: hsl(6, 52%, 81%);
+
+  --status-neutral-bg: hsl(220, 14%, 92%);
+  --status-neutral-text: hsl(220, 12%, 34%);
+  --status-neutral-border: hsl(220, 12%, 82%);
+
+  --status-backup-bg: hsl(184, 44%, 92%);
+  --status-backup-text: hsl(186, 64%, 23%);
+  --status-backup-border: hsl(184, 32%, 75%);
+
+  /* Shadows — crisp depth without glow */
+  --shadow-xs: 0 1px 2px hsla(220, 22%, 14%, 0.04);
+  --shadow-sm: 0 2px 6px hsla(220, 22%, 14%, 0.06), 0 0 0 1px hsla(220, 14%, 75%, 0.25);
+  --shadow-modal: 0 24px 64px hsla(220, 28%, 10%, 0.2), 0 4px 16px hsla(220, 28%, 10%, 0.08);
+  --transition-fast: 120ms cubic-bezier(0.2, 0.7, 0.3, 1);
+  --transition-med: 190ms cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: hsl(222, 16%, 11%);
+  --bg-sidebar: hsl(222, 17%, 9.5%);
+  --bg-surface: hsl(222, 15%, 14%);
+  --bg-surface-subtle: hsl(222, 15%, 12.2%);
+  --bg-surface-elevated: hsl(222, 14%, 17%);
+  --bg-hover: hsl(222, 14%, 19.5%);
+  --bg-active: hsl(212, 36%, 22%);
+  --bg-inset: hsl(222, 18%, 10%);
+  --bg-backdrop: hsla(222, 30%, 4%, 0.62);
+
+  --border-subtle: hsl(222, 12%, 21%);
+  --border-default: hsl(222, 11%, 26%);
+  --border-strong: hsl(222, 10%, 35%);
+
+  --text-primary: hsl(220, 18%, 92%);
+  --text-secondary: hsl(220, 12%, 69%);
+  --text-tertiary: hsl(220, 10%, 52%);
+  --text-on-accent: hsl(0, 0%, 100%);
+
+  /* Restrained steel-sky accent for dark slate */
+  --accent: hsl(208, 72%, 52%);
+  --accent-hover: hsl(208, 76%, 58%);
+  --accent-soft: hsl(210, 38%, 20%);
+  --accent-border: hsl(210, 42%, 34%);
+  --accent-text: hsl(206, 82%, 72%);
+
+  --status-ok-bg: hsl(156, 32%, 17%);
+  --status-ok-text: hsl(154, 56%, 68%);
+  --status-ok-border: hsl(156, 28%, 29%);
+
+  --status-info-bg: hsl(210, 36%, 19%);
+  --status-info-text: hsl(206, 78%, 74%);
+  --status-info-border: hsl(210, 34%, 31%);
+
+  --status-warn-bg: hsl(36, 40%, 18%);
+  --status-warn-text: hsl(38, 86%, 72%);
+  --status-warn-border: hsl(36, 38%, 31%);
+
+  --status-danger-bg: hsl(6, 38%, 19%);
+  --status-danger-text: hsl(6, 80%, 76%);
+  --status-danger-border: hsl(6, 34%, 32%);
+
+  --status-neutral-bg: hsl(222, 12%, 20%);
+  --status-neutral-text: hsl(220, 12%, 76%);
+  --status-neutral-border: hsl(222, 12%, 30%);
+
+  --status-backup-bg: hsl(184, 34%, 17%);
+  --status-backup-text: hsl(182, 58%, 68%);
+  --status-backup-border: hsl(184, 28%, 30%);
+
+  --shadow-xs: 0 1px 2px hsla(0, 0%, 0%, 0.28);
+  --shadow-sm: 0 3px 8px hsla(0, 0%, 0%, 0.34), 0 0 0 1px hsla(222, 14%, 30%, 0.3);
+  --shadow-modal: 0 28px 72px hsla(0, 0%, 0%, 0.6), 0 6px 20px hsla(0, 0%, 0%, 0.36);
+}
