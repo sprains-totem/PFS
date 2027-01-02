@@ -2,6 +2,8 @@
 # so headless Linux CI and core/worker/recovery-cli builds do not require WebKitGTK/GTK).
 # Build on desktop targets with `cargo tauri dev` or `cargo tauri build` from this directory.
 
+[workspace]
+
 [package]
 name = "pfs-desktop-tauri"
 version = "0.1.0"
@@ -20,5 +22,5 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-# Enable once `sdk/pfs-sdk` live command bridge is wired for desktop builds:
-# pfs-sdk = { path = "../../../sdk/pfs-sdk", features = ["vault", "filing", "publisher", "backup"] }
+# Live pfs-sdk bridge (TDD v2.5 §6.1, ADR 0001):
+pfs-sdk = { path = "../../../sdk/pfs-sdk", features = ["vault", "filing", "publisher", "backup"] }

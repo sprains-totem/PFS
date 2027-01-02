@@ -69,7 +69,10 @@ cargo run --release -p pfs-sdk --example pfs_bench -- --tier 200000 --skip-io
 - **Rust workspace (`cargo test --workspace`)**：**57/57 通过，0 失败**（37 个测试/文档测试套，覆盖 18 个 crate；黄金向量 `golden_crypto_vectors_v1_match_libsodium` 与独立 OpenSSL/libsodium 字节级一致）。
 - **SDK 特性隔离 (`SDK01`)**：`base` / `vault` / `vault,backup` / `filing` / `publisher` / `full` 全部通过编译；`pfs-recovery-cli` 仅依赖 `vault` + `backup`。
 - **C ABI (`sdk/bindings/pfs_sdk.h`)**：`gcc -std=c99 -Wall -Wextra -Werror -fsyntax-only` 通过。
-- **Desktop UI (`apps/desktop/ui`)**：`npm run build`（`tsc --noEmit && vite build`）通过。
+- **Desktop UI (`apps/desktop/ui`)**：`npm ci && npm run build`（`tsc --noEmit && vite build`）通过。
+- **Tauri v2 原生桌面壳 (`apps/desktop/src-tauri`)**：已实连 `pfs-sdk`（`SdkState` + `workspace.open` + `dispatch_json`），在 Ubuntu 24.04 + WebKitGTK 4.1 / GTK 3 环境下 `cargo check && cargo build` 通过（产物 `target/debug/pfs-desktop-tauri`，254 MB，0 错误）。
+- **真实 S3 服务端联调（`ghcr.io/versity/versitygw:latest`）**：`cargo test -p pfs-sdk --test live_backends live_s3_end_to_end -- --ignored` 通过（2.23s），覆盖 `probe`、`CreateNewOnly` 冲突拒绝、200 KiB 加密上传/完整解密/跨块 HTTP 206 Range 解密、`ListObjectsV2` 分页、5 MiB+ 多段上传，以及未开启版本控制时 `safe_for_gc: false`。
+- **真实 WebDAV 服务端联调（`bytemark/webdav` Apache `mod_dav`）**：`cargo test -p pfs-sdk --test live_backends live_webdav_end_to_end -- --ignored` 通过（1.88s）。联调发现并修复了 4 个真实互操作问题：嵌套 `PUT` 前自动 `MKCOL`、`PUT 201` 缺 `ETag` 时回退 `HEAD` 并准确识别弱 ETag、`MKCOL` 与 `PROPFIND` 统一补尾斜杠 `/` 防止 Apache 301 重定向导致 `ureq` 掉鉴权。
 - **Android (`apps/mobile/android`)**：`gradle testDebugUnitTest --no-daemon` **11/11 通过**（`M01` 5/5、`M02` 3/3、`M03` 3/3）。
 - **性能基准（[`docs/perf/benchmark-v2.5.md`](docs/perf/benchmark-v2.5.md)，`--release`，4 核 Xeon 8581C / Linux 6.18 / SQLite 3.46.0）**：
   - 200k 资产分页 `asset_id asc`：`963.02 → 0.75 ms`（**1,280.9x**）
@@ -85,8 +88,7 @@ cargo run --release -p pfs-sdk --example pfs_bench -- --tier 200000 --skip-io
 
 ## 尚未在真实环境验证的边界
 
-- 真实远端 **S3 / WebDAV 服务端**联调（当前通过契约解析、签名向量与故障注入模拟测试验证）。
-- **Tauri WebKitGTK 原生桌面壳**编译运行（无头 Linux VM 仅完成 `apps/desktop/ui` 构建与 `tauri.conf.json`/capability 校验）。
+- **Tauri 原生窗口 GUI 交互**（已完成 Ubuntu 24.04 WebKitGTK 4.1 / GTK 3 完整编译与链接；无桌面显示器环境未做人工点击验证）。
 - **Android 真机运行时**（MediaStore/SAF 系统权限弹窗、WorkManager 后台调度与真实 `libpfs_sdk_ffi.so` 加载；当前通过 JUnit 单元测试验证逻辑边界）。
 - **macOS FileProvider / Keychain** 与 **Windows CfAPI / ACL** 平台原生集成。
 

@@ -188,6 +188,37 @@ impl WebDavStorageProvider {
         }
         req
     }
+
+    /// Create missing parent collections with `MKCOL` (RFC 4918 §9.7.1; required by Apache `mod_dav`).
+    fn ensure_parent_collections(&self, locator: &str) -> PfsResult<()> {
+        let parts: Vec<&str> = locator
+            .trim_start_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
+        if parts.len() <= 1 {
+            return Ok(());
+        }
+        let mut prefix = String::new();
+        for seg in &parts[..parts.len() - 1] {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(seg);
+            let col_url = format!("{}/", self.build_url(&prefix).trim_end_matches('/'));
+            let mut req = self.agent.request("MKCOL", &col_url);
+            if let Some(auth) = self.auth_header() {
+                req = req.set("Authorization", &auth);
+            }
+            match req.call() {
+                Ok(_) => {}
+                // 405 Method Not Allowed and 301/302 indicate the collection already exists.
+                Err(ureq::Error::Status(405 | 301 | 302, _)) => {}
+                Err(e) => return Err(map_dav_err(e)),
+            }
+        }
+        Ok(())
+    }
 }
 
 fn encode_segment(s: &str) -> String {
@@ -595,8 +626,12 @@ impl StorageProvider for WebDavStorageProvider {
 
     /// Note: WebDAV `PROPFIND Depth: 1` returns direct children of `prefix` in a single response.
     fn list_page(&self, prefix: &str, cursor: Option<&str>, limit: usize) -> PfsResult<ListPage> {
-        let resp = self
-            .request("PROPFIND", prefix)
+        let col_url = format!("{}/", self.build_url(prefix).trim_end_matches('/'));
+        let mut req = self.agent.request("PROPFIND", &col_url);
+        if let Some(auth) = self.auth_header() {
+            req = req.set("Authorization", &auth);
+        }
+        let resp = req
             .set("Depth", "1")
             .set("Content-Type", "application/xml")
             .send_string(r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getetag/></d:prop></d:propfind>"#)
@@ -680,6 +715,7 @@ impl StorageProvider for WebDavStorageProvider {
         if self.read_only {
             return Err(PfsError::new(ErrorCode::PermissionRequired, "WebDAV binding is read-only", "Grant write permission."));
         }
+        self.ensure_parent_collections(&target.locator)?;
         let mut req = self.request("PUT", &target.locator);
         match policy {
             CreatePolicy::CreateNewOnly => req = req.set("If-None-Match", "*"),
@@ -692,7 +728,13 @@ impl StorageProvider for WebDavStorageProvider {
             }
         }
         let resp = req.send_bytes(bytes).map_err(map_dav_err)?;
-        let etag = resp.header("ETag").map(|s| s.to_string());
+        // RFC 4918 servers (notably Apache mod_dav) often omit ETag on PUT 201; fall back to HEAD.
+        let mut etag = resp.header("ETag").map(|s| s.to_string());
+        if etag.is_none() {
+            if let Ok(Some(info)) = self.stat(target) {
+                etag = info.etag;
+            }
+        }
         let weak = is_weak_etag(etag.as_deref());
         // Conservative per §7.4.3: server enforcement is established by probe(), not assumed per PUT.
         Ok(WriteEvidence {
