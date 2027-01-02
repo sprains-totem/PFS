@@ -463,6 +463,64 @@ fn validate_proof_json(
     }
 }
 
+/// Sign a provider proof JSON payload with HMAC-SHA256 (returns envelope containing `signature_hmac_sha256`).
+pub fn sign_proof_json(proof_json: &str, secret: &[u8]) -> PfsResult<String> {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    type HmacSha256 = Hmac<Sha256>;
+    let mut val: Value = serde_json::from_str(proof_json)
+        .map_err(|e| PfsError::invalid(format!("invalid proof JSON: {}", e)))?;
+    let canonical = serde_json::to_string(&val)
+        .map_err(|e| PfsError::internal(e.to_string()))?;
+    let mut mac = HmacSha256::new_from_slice(secret)
+        .map_err(|_| PfsError::invalid("invalid HMAC secret"))?;
+    mac.update(canonical.as_bytes());
+    let sig = hex::encode(mac.finalize().into_bytes());
+    let Some(obj) = val.as_object_mut() else {
+        return Err(PfsError::invalid("proof JSON must be an object"));
+    };
+    obj.insert("signature_hmac_sha256".into(), Value::String(sig));
+    serde_json::to_string(&val).map_err(|e| PfsError::internal(e.to_string()))
+}
+
+/// Verify an HMAC-SHA256 signed provider proof JSON and its GC semantics (`R01c`).
+pub fn verify_signed_proof_json(
+    proof_json: &str,
+    expected_request_id: &str,
+    kind: EvidenceKind,
+    secret: &[u8],
+) -> bool {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    type HmacSha256 = Hmac<Sha256>;
+    if !validate_proof_json(proof_json, expected_request_id, kind) {
+        return false;
+    }
+    let Ok(mut val) = serde_json::from_str::<Value>(proof_json) else {
+        return false;
+    };
+    let Some(obj) = val.as_object_mut() else {
+        return false;
+    };
+    let Some(sig_hex) = obj
+        .remove("signature_hmac_sha256")
+        .and_then(|v| v.as_str().map(str::to_string))
+    else {
+        return false;
+    };
+    let Ok(sig_bytes) = hex::decode(sig_hex) else {
+        return false;
+    };
+    let Ok(canonical) = serde_json::to_string(&val) else {
+        return false;
+    };
+    let Ok(mut mac) = HmacSha256::new_from_slice(secret) else {
+        return false;
+    };
+    mac.update(canonical.as_bytes());
+    mac.verify_slice(&sig_bytes).is_ok()
+}
+
 /// Read back the exact version from `provider`, compare ciphertext SHA-256,
 /// and optionally run plaintext decryption verification.
 fn reverify_object(
@@ -1431,4 +1489,25 @@ pub fn record_independent_backup(
         )
         .map_err(map_sql_err)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod signed_proof_tests {
+    use super::*;
+
+    #[test]
+    fn signed_gc_termination_proof_verifies_and_rejects_tampering() {
+        let raw = r#"{"request_id":"req-1","terminated":true,"cannot_execute_late":true}"#;
+        let secret = b"provider-hmac-secret-key-v1";
+        let signed = sign_proof_json(raw, secret).unwrap();
+        assert!(verify_signed_proof_json(&signed, "req-1", EvidenceKind::Terminated, secret));
+        // Unsigned proof must fail signed verification.
+        assert!(!verify_signed_proof_json(raw, "req-1", EvidenceKind::Terminated, secret));
+        // Wrong request ID or wrong secret must fail.
+        assert!(!verify_signed_proof_json(&signed, "req-2", EvidenceKind::Terminated, secret));
+        assert!(!verify_signed_proof_json(&signed, "req-1", EvidenceKind::Terminated, b"wrong"));
+        // Tampered payload must fail.
+        let tampered = signed.replace("req-1", "req-X");
+        assert!(!verify_signed_proof_json(&tampered, "req-X", EvidenceKind::Terminated, secret));
+    }
 }

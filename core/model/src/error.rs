@@ -96,6 +96,14 @@ impl PfsError {
         )
     }
 
+    pub fn internal(msg: impl Into<String>) -> Self {
+        Self::new(
+            ErrorCode::InternalError,
+            msg,
+            "Inspect logs and retry operation.",
+        )
+    }
+
     pub fn fork_detected(msg: impl Into<String>) -> Self {
         Self::new(
             ErrorCode::ForkDetected,

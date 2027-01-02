@@ -35,10 +35,16 @@ object UniFFiNativeSymbols {
     }
 
     /**
-     * JNI entrypoint expected from `sdk/bindings/`.
-     * Returns JSON envelope `{"ok": <payload>}` or `{"error": <PfsError>}` with JVM-managed String ownership.
+     * JNI entrypoints exported by `sdk/pfs-sdk-jni` (`libpfs_sdk_ffi.so`).
+     * Return JSON envelope `{"ok": <payload>}` or `{"error": <PfsError>}` with JVM-managed String ownership.
      * (When switching to a raw C ABI / JNA bridge, release native allocations using `pfs_ffi_free_string`.)
      */
+    @JvmStatic
+    external fun pfsSdkInit(dbPath: String, spaceId: String, deviceId: String): String
+
+    @JvmStatic
+    external fun pfsSdkClose(): String
+
     @JvmStatic
     external fun pfsFfiInvoke(methodName: String, requestJson: String): String
 }

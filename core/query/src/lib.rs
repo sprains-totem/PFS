@@ -1074,7 +1074,7 @@ fn pushdown_candidates(
                 if let Some(arr) = p.value.as_array() {
                     let kinds: Vec<String> = arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
                     if !kinds.is_empty() {
-                        let ph = std::iter::repeat("?").take(kinds.len()).collect::<Vec<_>>().join(",");
+                        let ph = std::iter::repeat_n("?", kinds.len()).collect::<Vec<_>>().join(",");
                         let sql = format!(
                             "SELECT asset_id FROM assets WHERE space_id=? AND lifecycle='active' AND kind IN ({})",
                             ph
@@ -1171,7 +1171,7 @@ fn load_assets_filtered(
     if let Some(cids) = candidate_ids {
         let cvec: Vec<&String> = cids.iter().collect();
         for chunk in cvec.chunks(400) {
-            let ph = std::iter::repeat("?").take(chunk.len()).collect::<Vec<_>>().join(",");
+            let ph = std::iter::repeat_n("?", chunk.len()).collect::<Vec<_>>().join(",");
             let sql = format!(
                 "SELECT a.asset_id, a.space_id, a.kind, a.lifecycle, a.display_name, a.current_rev_id, a.created_seq, a.changed_seq
                  FROM assets a WHERE a.space_id=? AND a.lifecycle='active' {} AND a.asset_id IN ({})",
@@ -1294,10 +1294,10 @@ fn load_assets_filtered(
             WHEN 'locked' THEN 3 \
             ELSE 1 END, f.changed_seq ASC, f.fact_id ASC";
 
-        let fph = std::iter::repeat("?").take(fact_fields.len()).collect::<Vec<_>>().join(",");
+        let fph = std::iter::repeat_n("?", fact_fields.len()).collect::<Vec<_>>().join(",");
         if by_id.len() <= 400 {
             let ids: Vec<String> = by_id.keys().cloned().collect();
-            let iph = std::iter::repeat("?").take(ids.len()).collect::<Vec<_>>().join(",");
+            let iph = std::iter::repeat_n("?", ids.len()).collect::<Vec<_>>().join(",");
             let sql = format!(
                 "SELECT f.asset_id, f.field_key, f.value_json, f.override_state
                  FROM facts f JOIN assets a ON a.asset_id = f.asset_id

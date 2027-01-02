@@ -467,19 +467,8 @@ pub fn advance_filing_cursor(
     Ok(cur)
 }
 
-#[cfg(unix)]
 fn same_inode(a: &Path, b: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    if let (Ok(ma), Ok(mb)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
-        ma.dev() == mb.dev() && ma.ino() == mb.ino()
-    } else {
-        false
-    }
-}
-
-#[cfg(not(unix))]
-fn same_inode(_a: &Path, _b: &Path) -> bool {
-    false
+    pfs_platform::same_file_identity(a, b)
 }
 
 #[cfg(test)]
@@ -507,9 +496,9 @@ mod tests {
         let j102 = db.enqueue_job("filing", "a2", None, None, "102", "{}").unwrap();
         let j103 = db.enqueue_job("filing", "a1", None, None, "103", "{}").unwrap();
 
-        register_filing_event(&mut db, "d1", "r1", "rule1", 101, &[j101.clone()]).unwrap();
-        register_filing_event(&mut db, "d1", "r1", "rule1", 102, &[j102.clone()]).unwrap();
-        register_filing_event(&mut db, "d1", "r1", "rule1", 103, &[j103.clone()]).unwrap();
+        register_filing_event(&mut db, "d1", "r1", "rule1", 101, std::slice::from_ref(&j101)).unwrap();
+        register_filing_event(&mut db, "d1", "r1", "rule1", 102, std::slice::from_ref(&j102)).unwrap();
+        register_filing_event(&mut db, "d1", "r1", "rule1", 103, std::slice::from_ref(&j103)).unwrap();
 
         // 103 finishes before 101/102: cursor must stay at 100!
         let o103 = execute_filing_asset(

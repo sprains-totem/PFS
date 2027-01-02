@@ -123,8 +123,7 @@ pub fn compute_exact_duplicates(
         BTreeMap::new();
     let mut warnings = Vec::new();
     // Exact entry/unique-file totals via single SQL aggregate query, avoiding loading unique-size files into Rust RAM.
-    let placeholders = std::iter::repeat("?")
-        .take(authorized_source_ids.len())
+    let placeholders = std::iter::repeat_n("?", authorized_source_ids.len())
         .collect::<Vec<_>>()
         .join(",");
     let count_sql = format!(
@@ -416,38 +415,13 @@ pub fn compute_exact_duplicates(
     })
 }
 
-/// Permission/ownership safety check before any local hardlink merge (D15).
-/// Note: checks uid/gid/POSIX mode bits; callers on systems with ACLs/xattrs must verify those separately.
-#[cfg(unix)]
+/// Permission/ownership/ACL/xattr (POSIX) or owner+DACL SDDL (Windows) safety check before any local hardlink merge (D15).
 pub fn check_merge_permissions(a: &Path, b: &Path) -> PfsResult<bool> {
-    use std::os::unix::fs::MetadataExt;
-    let ma = std::fs::metadata(a).map_err(|e| PfsError::new(ErrorCode::PermissionRequired, e.to_string(), "Skip merge."))?;
-    let mb = std::fs::metadata(b).map_err(|e| PfsError::new(ErrorCode::PermissionRequired, e.to_string(), "Skip merge."))?;
-    Ok(ma.uid() == mb.uid() && ma.gid() == mb.gid() && (ma.mode() & 0o7777) == (mb.mode() & 0o7777))
+    pfs_platform::check_merge_permissions(a, b)
 }
 
-#[cfg(not(unix))]
-pub fn check_merge_permissions(_a: &Path, _b: &Path) -> PfsResult<bool> {
-    Ok(false)
-}
-
-#[cfg(unix)]
 fn file_stat_sig(f: &File) -> PfsResult<(u64, u64, u64, i64, i64)> {
-    use std::os::unix::fs::MetadataExt;
-    let m = f.metadata().map_err(|e| PfsError::new(ErrorCode::SourceOffline, e.to_string(), "Retry."))?;
-    Ok((m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
-}
-
-#[cfg(not(unix))]
-fn file_stat_sig(f: &File) -> PfsResult<(u64, u64, u64, i64, i64)> {
-    let m = f.metadata().map_err(|e| PfsError::new(ErrorCode::SourceOffline, e.to_string(), "Retry."))?;
-    let mt = m
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    Ok((0, 0, m.len(), mt, 0))
+    pfs_platform::file_stat_sig(f)
 }
 
 fn sha256_file_stable_buf(path: &Path, buf: &mut [u8]) -> PfsResult<Option<String>> {

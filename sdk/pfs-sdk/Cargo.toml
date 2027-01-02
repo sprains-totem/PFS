@@ -21,13 +21,14 @@ vault = [
     "dep:pfs-plugin-webdav",
     "dep:pfs-transfer",
 ]
-filing = ["base", "dep:pfs-facets"]
+filing = ["base", "dep:pfs-facets", "dep:pfs-analyzers"]
 publisher = ["base", "vault", "dep:pfs-sync"]
 backup = ["base", "vault"]
 full = ["base", "vault", "filing", "publisher", "backup"]
 
 [dependencies]
 pfs-model.workspace = true
+pfs-platform.workspace = true
 pfs-catalog.workspace = true
 pfs-query.workspace = true
 pfs-commands.workspace = true
@@ -40,6 +41,7 @@ pfs-plugin-s3 = { workspace = true, optional = true }
 pfs-plugin-webdav = { workspace = true, optional = true }
 pfs-transfer = { workspace = true, optional = true }
 pfs-facets = { workspace = true, optional = true }
+pfs-analyzers = { workspace = true, optional = true }
 pfs-sync = { workspace = true, optional = true }
 
 serde.workspace = true

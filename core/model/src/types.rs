@@ -564,7 +564,7 @@ pub fn redact_log_text(input: &str) -> String {
             }
             let val_end = if is_header {
                 out[val_start_trimmed..]
-                    .find(|c: char| matches!(c, '\r' | '\n' | ','))
+                    .find(['\r', '\n', ','])
                     .map(|off| val_start_trimmed + off)
                     .unwrap_or(out.len())
             } else {

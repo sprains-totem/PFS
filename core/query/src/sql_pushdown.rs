@@ -420,7 +420,7 @@ fn compile_predicate(
                 };
                 needles.push(s);
             }
-            let ph = std::iter::repeat("?").take(needles.len()).collect::<Vec<_>>().join(",");
+            let ph = std::iter::repeat_n("?", needles.len()).collect::<Vec<_>>().join(",");
             if is_single {
                 for n in needles {
                     push_text(params, n);
@@ -716,7 +716,7 @@ pub(crate) fn batch_populate_matched_fields(
         sets.insert(it.asset_id.clone(), s);
     }
     for chunk in items.chunks(400) {
-        let ph = std::iter::repeat("?").take(chunk.len()).collect::<Vec<_>>().join(",");
+        let ph = std::iter::repeat_n("?", chunk.len()).collect::<Vec<_>>().join(",");
         let sql = format!(
             "SELECT DISTINCT f.asset_id, f.field_key \
              FROM facts f \

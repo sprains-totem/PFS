@@ -38,64 +38,15 @@ pub struct ScanSummary {
     pub complete: bool,
 }
 
-#[cfg(unix)]
 pub fn read_file_identity(path: &Path) -> PfsResult<FileIdentity> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = fs::symlink_metadata(path).map_err(|e| {
-        PfsError::new(
-            ErrorCode::SourceOffline,
-            format!("stat failed: {}", e),
-            "Verify source volume is mounted and readable.",
-        )
-    })?;
-    let dev = meta.dev();
-    let ino = meta.ino();
-    let mtime_ns = (meta.mtime() as i64)
-        .saturating_mul(1_000_000_000)
-        .saturating_add(meta.mtime_nsec() as i64);
-    // Do NOT use ctime for incarnation: creating a hardlink or chmod updates ctime on POSIX!
-    // Use birth time when available, otherwise a stable token per (volume_scope, file_id).
-    let incarnation = meta
-        .created()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| format!("bt:{}", d.as_nanos()))
-        .unwrap_or_else(|| "stable".to_string());
+    let id = pfs_platform::read_file_identity(path)?;
     Ok(FileIdentity {
-        volume_scope: format!("dev:{}", dev),
-        file_id: format!("ino:{}", ino),
-        incarnation,
-        size_bytes: meta.len(),
-        mtime_ns,
-        nlink: meta.nlink(),
-    })
-}
-
-#[cfg(not(unix))]
-pub fn read_file_identity(path: &Path) -> PfsResult<FileIdentity> {
-    let meta = fs::symlink_metadata(path).map_err(|e| {
-        PfsError::new(ErrorCode::SourceOffline, e.to_string(), "Verify source availability.")
-    })?;
-    let mtime_ns = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos() as i64)
-        .unwrap_or(0);
-    let path_hash = pfs_model::sha256_hex(path.to_string_lossy().as_bytes());
-    let incarnation = meta
-        .created()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| format!("bt:{}", d.as_nanos()))
-        .unwrap_or_else(|| "stable".to_string());
-    Ok(FileIdentity {
-        volume_scope: "non-unix-default".into(),
-        file_id: format!("path:{}", &path_hash[..32]),
-        incarnation,
-        size_bytes: meta.len(),
-        mtime_ns,
-        nlink: 1,
+        volume_scope: id.volume_scope,
+        file_id: id.file_id,
+        incarnation: id.incarnation,
+        size_bytes: id.size_bytes,
+        mtime_ns: id.mtime_ns,
+        nlink: id.nlink,
     })
 }
 
@@ -109,24 +60,34 @@ pub fn probe_fs_capabilities(isolated_test_dir: &Path, allow_probe_write: bool) 
             notes: "directory absent".into(),
         };
     }
+    let os_probe = pfs_platform::probe_fs_info(isolated_test_dir);
     if !allow_probe_write {
         return FsCapabilityProbe {
             root: isolated_test_dir.to_string_lossy().into(),
-            hardlink: FsSupport::Untested,
+            hardlink: if os_probe.hardlink == FsSupport::Unavailable {
+                FsSupport::Unavailable
+            } else {
+                FsSupport::Untested
+            },
             reverse_lookup: FsSupport::Unavailable,
-            notes: "write probe not authorized; read-only scan only".into(),
+            notes: format!("{} (fs={}; write probe not authorized)", os_probe.notes, os_probe.fs_type),
         };
     }
     let a = isolated_test_dir.join(format!(".pfs-hl-a-{}", new_uuid()));
     let b = isolated_test_dir.join(format!(".pfs-hl-b-{}", new_uuid()));
-    let hl_ok = fs::write(&a, b"probe").is_ok() && fs::hard_link(&a, &b).is_ok();
+    let hl_ok = fs::write(&a, b"probe").is_ok()
+        && fs::hard_link(&a, &b).is_ok()
+        && pfs_platform::same_file_identity(&a, &b);
     let _ = fs::remove_file(&a);
     let _ = fs::remove_file(&b);
     FsCapabilityProbe {
         root: isolated_test_dir.to_string_lossy().into(),
         hardlink: if hl_ok { FsSupport::Supported } else { FsSupport::Unavailable },
         reverse_lookup: FsSupport::Unavailable,
-        notes: "ext4/posix requires authorized-root traversal grouped by (volume_scope, file_id)".into(),
+        notes: format!(
+            "fs={} ({}); requires authorized-root traversal grouped by (volume_scope, file_id)",
+            os_probe.fs_type, os_probe.notes
+        ),
     }
 }
 

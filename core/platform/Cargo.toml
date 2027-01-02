@@ -1,0 +1,27 @@
+[package]
+name = "pfs-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cross-platform OS adapters for Personal Data Space (TDD v2.5 §11, D15, §7.3)"
+
+[dependencies]
+pfs-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+hkdf.workspace = true
+chacha20poly1305.workspace = true
+hex.workspace = true
+rand.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

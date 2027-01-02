@@ -201,7 +201,7 @@ pub fn evaluate_source_release(
             ) {
                 continue;
             }
-            let Some(ref bf) = cand.failure_domain.as_deref().filter(|s| !s.trim().is_empty()) else {
+            let Some(bf) = cand.failure_domain.as_deref().filter(|s| !s.trim().is_empty()) else {
                 continue;
             };
             let distinct_from_all = non_backup_healthy.iter().all(|nb| {
@@ -209,7 +209,7 @@ pub fn evaluate_source_release(
                     .failure_domain
                     .as_deref()
                     .filter(|s| !s.trim().is_empty())
-                    .is_some_and(|pf| pf != *bf);
+                    .is_some_and(|pf| pf != bf);
                 fd_ok && !roots_overlap(&nb.root_identity, &cand.root_identity)
             });
             if !distinct_from_all {
@@ -302,4 +302,19 @@ pub fn can_evict_local_cache(
         && !pinned_offline
         && !is_unique_content
         && remote_decrypt_verified
+}
+
+/// Execute source release safely via the OS Trash / Recycle Bin ONLY after `evaluate_source_release`
+/// approves it. Never permanently deletes a file (`fs::remove_file`).
+pub fn execute_source_release(
+    db: &CatalogDb,
+    req: &SourceReleaseRequest,
+    local_path: &std::path::Path,
+) -> PfsResult<(SourceReleaseDecision, Option<pfs_platform::TrashOutcome>)> {
+    let decision = evaluate_source_release(db, req)?;
+    if !decision.allowed {
+        return Ok((decision, None));
+    }
+    let outcome = pfs_platform::move_to_system_trash(local_path);
+    Ok((decision, Some(outcome)))
 }

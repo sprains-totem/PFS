@@ -16,11 +16,12 @@
 
 ## 仓库结构（对齐 TDD v2.5 §6.2）
 
-- `core/` — `model`, `catalog`, `facets`, `query`（含 `sql_pushdown.rs`）, `vault`, `commands`, `sync`, `transfer`
+- `core/` — `model`, `platform`（Linux/macOS/Windows/Android 文件身份、ACL/xattr/SDDL D15 检查、系统回收站、密钥存储、动态 12 项能力、`inotify` 溢流感知监听）, `catalog`（含流式导出 `export_managed_catalog_writer`）, `facets`, `analyzers`（JPEG/EXIF/PNG/GIF/WebP/MP4/WAV/PDF 头部解析、文档全文提取与 sidecar 协议）, `query`（含 `sql_pushdown.rs`）, `vault`, `commands`, `sync`（含 HMAC 签名 GC 证明）, `transfer`（含 `execute_source_release`）
 - `storage/` — `contract`, `registry`, `conformance`（含故障注入模拟适配器）
 - `plugins/` — `local`, `s3`, `webdav`
 - `sdk/`
   - `pfs-sdk`（支持 `base` / `vault` / `filing` / `publisher` / `backup` / `full` 特性裁剪，及 `examples/pfs_bench.rs` 基准）
+  - `pfs-sdk-jni`（Android JNI 桥接 `libpfs_sdk_ffi.so`，严格仅启用 `vault` 特性，符合 `SDK01`）
   - `bindings`（`pfs.udl`, `pfs_sdk.h`, JSON envelope FFI 边界，匹配 Android `UniFFiPfsCoreBridge.kt`）
 - `apps/`
   - `desktop/`（`pfs-desktop` CLI/Backend + `src-tauri/` Tauri v2 壳 + `ui/` React 前端）
@@ -30,7 +31,9 @@
 - `contracts/` — DDL v2.5（`schema/ddl-v2.5.sql`）、字段注册表、命令 schema、兼容矩阵、仓库格式规范
 - `fixtures/` — 黄金加密向量（`vectors/crypto-vectors-v1.json`）、合成规模基准规范（`vectors/synthetic-catalog-spec.json`）与回归样本
 - `docs/` — TDD v2.5、ADR 记录与性能基准报告（[`docs/perf/benchmark-v2.5.md`](docs/perf/benchmark-v2.5.md)）
-- `analyzers/` & `platforms/` — 协议与平台边界占位目录
+- `platforms/` — 平台能力矩阵及原生适配（`macos/fileprovider/` Swift `NSFileProviderReplicatedExtension`、`windows/cfapi/` 实验性 CfAPI 独立 crate）
+- `analyzers/` — 外部分析器协议文档
+- `.github/workflows/tdd25-release.yml` — 隔离的多平台 CI/Release 工作流（仅触发于 `feat/tdd-v2.5-rewrite` 和 `v2.5.*` 标签，不干扰其他分支/发布）
 
 ## 构建与测试命令
 

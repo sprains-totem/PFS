@@ -372,7 +372,7 @@ impl VaultKeys {
         header[0..8].copy_from_slice(RCLONE_MAGIC);
         header[8..32].copy_from_slice(&nonce0);
         writer.write_all(&header).map_err(io_integrity)?;
-        cipher_hasher.update(&header);
+        cipher_hasher.update(header);
 
         let key = SBoxKey::from_slice(&self.data_key);
         let box_cipher = XSalsa20Poly1305::new(key);

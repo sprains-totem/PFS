@@ -1,0 +1,17 @@
+[package]
+name = "pfs-sdk-jni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Android JNI bridge for pfs-sdk (mobile vault feature set only, SDK01)"
+
+[lib]
+name = "pfs_sdk_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# SDK01 mobile boundary: strictly vault (base + vault), NO filing/facets, NO publisher/sync!
+pfs-sdk = { path = "../pfs-sdk", default-features = false, features = ["vault"] }
+pfs-model.workspace = true
+jni.workspace = true
+serde_json.workspace = true

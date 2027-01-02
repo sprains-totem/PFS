@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 pfs-model.workspace = true
+pfs-platform.workspace = true
 pfs-catalog.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

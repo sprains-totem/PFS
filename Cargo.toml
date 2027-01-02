@@ -2,10 +2,12 @@
 resolver = "2"
 members = [
     "core/model",
+    "core/platform",
     "core/catalog",
     "core/vault",
     "core/query",
     "core/facets",
+    "core/analyzers",
     "core/commands",
     "core/sync",
     "core/transfer",
@@ -16,6 +18,7 @@ members = [
     "plugins/s3",
     "plugins/webdav",
     "sdk/pfs-sdk",
+    "sdk/pfs-sdk-jni",
     "apps/desktop",
     "apps/worker",
     "apps/recovery-cli",
@@ -28,10 +31,12 @@ license = "MIT"
 
 [workspace.dependencies]
 pfs-model = { path = "core/model" }
+pfs-platform = { path = "core/platform" }
 pfs-catalog = { path = "core/catalog" }
 pfs-vault = { path = "core/vault" }
 pfs-query = { path = "core/query" }
 pfs-facets = { path = "core/facets" }
+pfs-analyzers = { path = "core/analyzers" }
 pfs-commands = { path = "core/commands" }
 pfs-sync = { path = "core/sync" }
 pfs-transfer = { path = "core/transfer" }
@@ -65,6 +70,9 @@ ureq = { version = "2.10", default-features = false, features = ["tls", "charset
 quick-xml = "0.36"
 url = "2.5"
 fs2 = "0.4"
+libc = "0.2"
+jni = "0.21"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_UI_Shell", "Win32_System_Memory"] }
 
 [profile.release]
 lto = "thin"

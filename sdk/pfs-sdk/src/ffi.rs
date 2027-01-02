@@ -883,6 +883,42 @@ fn dispatch_inner(sdk: &mut PfsSdk, method: &str, params: Value) -> PfsResult<Va
             sdk.publisher_publish_command(&cmd)
         }
         "gc.sweep" => to_val(sdk.gc_sweep_after_restart()?),
+        "platform.info" => to_val(pfs_platform::platform_info()),
+        "platform.capabilities" => {
+            let ctx: pfs_platform::NodeCapabilityContext =
+                serde_json::from_value(params).map_err(|e| {
+                    PfsError::invalid(format!("invalid platform.capabilities params: {}", e))
+                })?;
+            to_val(pfs_platform::compute_node_capabilities(&ctx))
+        }
+        "analyzers.run" => {
+            #[cfg(feature = "filing")]
+            {
+                let asset_id = params
+                    .get("asset_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| PfsError::invalid("analyzers.run requires 'asset_id'"))?;
+                let file_path = params
+                    .get("file_path")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| PfsError::invalid("analyzers.run requires 'file_path'"))?;
+                let rev_id = params.get("revision_id").and_then(Value::as_str);
+                let space_id = sdk.space_id().to_string();
+                let report = pfs_analyzers::analyze_asset_file(
+                    sdk.db_mut(),
+                    &space_id,
+                    asset_id,
+                    rev_id,
+                    std::path::Path::new(file_path),
+                )?;
+                to_val(report)
+            }
+            #[cfg(not(feature = "filing"))]
+            {
+                let _ = params;
+                Err(crate::feature_disabled("filing", "analyzers.run"))
+            }
+        }
 
         other => Err(PfsError::new(
             ErrorCode::InvalidInput,

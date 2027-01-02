@@ -2262,7 +2262,7 @@ impl PfsSdk {
             )?;
             let cursor_advanced = if advance_cursor_after {
                 Some(advance_filing_cursor(
-                    &mut self.db,
+                    &self.db,
                     &self.device_id,
                     root_id,
                     rule_id,

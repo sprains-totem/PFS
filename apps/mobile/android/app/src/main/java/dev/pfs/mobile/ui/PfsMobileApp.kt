@@ -6,8 +6,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -42,7 +42,7 @@ private enum class MobileTab(val label: String, val icon: ImageVector) {
     GALLERY("图库", Icons.Filled.Home),
     FILES("文件", Icons.Filled.Menu),
     FACETS("分面", Icons.Filled.Search),
-    QUEUE("队列", Icons.Filled.List),
+    QUEUE("队列", Icons.AutoMirrored.Filled.List),
     SETTINGS("设置", Icons.Filled.Settings),
 }
 

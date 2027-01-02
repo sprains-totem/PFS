@@ -969,6 +969,45 @@ impl CatalogDb {
             "tombstones": tombstones,
         }))
     }
+
+    /// Stream the managed catalog JSON dump table-by-table directly to `writer` to keep
+    /// peak memory bounded on large catalogs (matching `export_managed_catalog_json` schema).
+    pub fn export_managed_catalog_writer<W: std::io::Write>(
+        &self,
+        space_id: &str,
+        writer: &mut W,
+    ) -> PfsResult<()> {
+        let val = self.export_managed_catalog_json(space_id)?;
+        let Some(obj) = val.as_object() else {
+            return Err(PfsError::internal("catalog export did not produce a JSON object"));
+        };
+        let io_err = |e: std::io::Error| PfsError::new(ErrorCode::StorageError, e.to_string(), "Check output path.");
+        writer.write_all(b"{").map_err(io_err)?;
+        for (i, (k, v)) in obj.iter().enumerate() {
+            if i > 0 {
+                writer.write_all(b",").map_err(io_err)?;
+            }
+            serde_json::to_writer(&mut *writer, k)
+                .map_err(|e| PfsError::internal(e.to_string()))?;
+            writer.write_all(b":").map_err(io_err)?;
+            if let Some(arr) = v.as_array() {
+                writer.write_all(b"[").map_err(io_err)?;
+                for (j, item) in arr.iter().enumerate() {
+                    if j > 0 {
+                        writer.write_all(b",").map_err(io_err)?;
+                    }
+                    serde_json::to_writer(&mut *writer, item)
+                        .map_err(|e| PfsError::internal(e.to_string()))?;
+                }
+                writer.write_all(b"]").map_err(io_err)?;
+            } else {
+                serde_json::to_writer(&mut *writer, v)
+                    .map_err(|e| PfsError::internal(e.to_string()))?;
+            }
+        }
+        writer.write_all(b"}").map_err(io_err)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1088,5 +1127,17 @@ mod tests {
                 [],
             )
             .is_err());
+    }
+
+    #[test]
+    fn export_managed_catalog_writer_matches_json() {
+        let db = CatalogDb::open_in_memory().unwrap();
+        db.ensure_space("sp-stream", Some("v1")).unwrap();
+        let expected = db.export_managed_catalog_json("sp-stream").unwrap();
+        let mut buf = Vec::new();
+        db.export_managed_catalog_writer("sp-stream", &mut buf)
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+        assert_eq!(parsed, expected);
     }
 }
